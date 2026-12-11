@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">Авито Помощник</string>
+    <string name="acc_desc">Накапливает и считывает переписку в Авито</string>
+</resources>
