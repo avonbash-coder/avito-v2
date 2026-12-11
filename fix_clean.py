@@ -1,12 +1,16 @@
 p = "app/src/main/java/com/lera/avitov2/OverlayService.kt"
-text = open(p, encoding="utf-8").read()
+lines = open(p, encoding="utf-8").read().splitlines()
 
-# 1. Вырезаем старые функции updateStockQtyAsync, askAiAsync и testConnectionsAsync целиком
-start_idx = text.find("    private fun updateStockQtyAsync")
-end_idx = text.find("    private fun httpGet")
+# Оставляем только первую чистую часть до дублей (до метода updateStockQtyAsync)
+cut = 0
+for i, line in enumerate(lines):
+    if "fun updateStockQtyAsync" in line:
+        cut = i
+        break
 
-# 2. Заменяем их на 100% чистый код без кривых кавычек и разрывов строк
-clean_block = r"""    private fun updateStockQtyAsync(id: Int, newQty: Int) {
+clean_head = "\n".join(lines[:cut])
+
+tail = r"""    private fun updateStockQtyAsync(id: Int, newQty: Int) {
         val sbUrl = prefs().getString("sb_url", "") ?: return
         val sbKey = prefs().getString("sb_key", "") ?: return
         Thread {
@@ -18,8 +22,7 @@ clean_block = r"""    private fun updateStockQtyAsync(id: Int, newQty: Int) {
                     setRequestProperty("Content-Type", "application/json")
                     doOutput = true
                 }
-                val body = JSONObject().put("quantity", newQty).toString()
-                OutputStreamWriter(conn.outputStream).use { it.write(body) }
+                OutputStreamWriter(conn.outputStream).use { it.write(JSONObject().put("quantity", newQty).toString()) }
                 conn.responseCode
                 loadSupabaseAsync()
             } catch (_: Exception) {}
@@ -30,15 +33,13 @@ clean_block = r"""    private fun updateStockQtyAsync(id: Int, newQty: Int) {
         val chatText = etChatInput.text.toString().trim()
         val zaiKey = prefs().getString("zai_key", "") ?: ""
         val zaiModel = prefs().getString("zai_model", "glm-4-flash") ?: "glm-4-flash"
-
         if (zaiKey.isEmpty()) {
-            Toast.makeText(this, "Укажите API ключ Z.ai во вкладке ⚙️", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "Укажите API ключ Z.ai во вкладке настроек", Toast.LENGTH_LONG).show()
             return
         }
-        etAiOutput.setText("Генерирую ответ... ⏳")
-
+        etAiOutput.setText("Генерирую ответ...")
         Thread {
-            val stockSummary = StringBuilder()
+            val sb = StringBuilder()
             for (i in 0 until batchesJson.length()) {
                 val b = batchesJson.getJSONObject(i)
                 val bId = b.getInt("id")
@@ -49,35 +50,14 @@ clean_block = r"""    private fun updateStockQtyAsync(id: Int, newQty: Int) {
                         avail.add("${s.getString("gender")}: ${s.getInt("quantity")} шт")
                     }
                 }
-                val line = "${b.getString("batch_name")} (${b.getInt("price_per_unit")}₽). Вес: ${b.getString("weight_range")}. Замеры: ${b.getString("measurements")}. Остаток: ${if (avail.isEmpty()) "нет" else avail.joinToString(", ")}"
-                stockSummary.append(line).append("\n")
+                sb.append("${b.getString("batch_name")} (${b.getInt("price_per_unit")}р). Вес: ${b.getString("weight_range")}. Замеры: ${b.getString("measurements")}. Остаток: ${if (avail.isEmpty()) "нет" else avail.joinToString(", ")}; ")
             }
-
-            val sysPrompt = buildString {
-                append("Ты — заботливая мама в декрете Лера, продаёшь новые многоразовые трусики для приучения к горшку на Авито из г. Стерлитамак.\n")
-                append("Общайся тепло, вежливо, по делу.\n")
-                append("Актуальный склад:\n").append(stockSummary).append("\n")
-                append("Ткань и уход: ").append(settingsObj.optString("material_info")).append("\n")
-                append("Доставка: ").append(settingsObj.optString("delivery_info")).append("\n")
-                append("Личный опыт: ").append(settingsObj.optString("personal_experience")).append("\n")
-                append("ПРАВИЛА: Не упоминай Озон, ВБ, Ватсап, Телеграм. Если покупатель готов брать — напиши расчёт: 'Итого: 180 * ШТ = СУММА ₽. Делать объявление для оформления? 😊'")
-            }
-
-            val endpoints = listOf(
-                "https://api" + ".z.ai/api/paas/v4/chat/completions",
-                "https://open" + ".bigmodel.cn/api/paas/v4/chat/completions"
-            )
-
-            var finalReply = ""
-            for (ep in endpoints) {
+            val sysPrompt = "Ты — заботливая мама Лера, продаёшь новые многоразовые трусики на Авито из г. Стерлитамак. Общайся тепло и по делу. Склад: $sb Характеристики: ${settingsObj.optString("material_info")}. Доставка: ${settingsObj.optString("delivery_info")}. Правила: не упоминай Озон, ВБ, Ватсап, Телеграм. При заказе напиши: Итого: 180 * ШТ = СУММА руб. Делать объявление для оформления?"
+            val eps = listOf("https://api" + ".z.ai/api/paas/v4/chat/completions", "https://open" + ".bigmodel.cn/api/paas/v4/chat/completions")
+            var reply = ""
+            for (ep in eps) {
                 try {
-                    val bodyJson = JSONObject().apply {
-                        put("model", zaiModel)
-                        put("messages", JSONArray().apply {
-                            put(JSONObject().put("role", "system").put("content", sysPrompt))
-                            put(JSONObject().put("role", "user").put("content", "Переписка из чата Авито:\n$chatText"))
-                        })
-                    }
+                    val body = JSONObject().put("model", zaiModel).put("messages", JSONArray().put(JSONObject().put("role", "system").put("content", sysPrompt)).put(JSONObject().put("role", "user").put("content", chatText)))
                     val conn = (URL(ep).openConnection() as HttpURLConnection).apply {
                         requestMethod = "POST"
                         setRequestProperty("Authorization", "Bearer $zaiKey")
@@ -86,24 +66,20 @@ clean_block = r"""    private fun updateStockQtyAsync(id: Int, newQty: Int) {
                         readTimeout = 25000
                         doOutput = true
                     }
-                    OutputStreamWriter(conn.outputStream).use { it.write(bodyJson.toString()) }
+                    OutputStreamWriter(conn.outputStream).use { it.write(body.toString()) }
                     if (conn.responseCode in 200..299) {
-                        val respObj = JSONObject(conn.inputStream.bufferedReader().readText())
-                        finalReply = respObj.getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content")
+                        reply = JSONObject(conn.inputStream.bufferedReader().readText()).getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content")
                         break
                     } else {
-                        finalReply = "Ошибка сервера ($ep): ${conn.errorStream?.bufferedReader()?.readText()}"
+                        reply = "Ошибка (${conn.responseCode}): ${conn.errorStream?.bufferedReader()?.readText()}"
                     }
-                } catch (e: Exception) {
-                    finalReply = "Ошибка сети: ${e.message}"
-                }
+                } catch (e: Exception) { reply = "Ошибка сети: ${e.message}" }
             }
-
             for (k in 0 until stopWordsJson.length()) {
                 val sw = stopWordsJson.getJSONObject(k)
-                finalReply = finalReply.replace(sw.getString("bad_word"), sw.getString("safe_replacement"), ignoreCase = true)
+                reply = reply.replace(sw.getString("bad_word"), sw.getString("safe_replacement"), ignoreCase = true)
             }
-            mainHandler.post { etAiOutput.setText(finalReply) }
+            mainHandler.post { etAiOutput.setText(reply) }
         }.start()
     }
 
@@ -112,28 +88,18 @@ clean_block = r"""    private fun updateStockQtyAsync(id: Int, newQty: Int) {
         val sbKey = etSbKey.text.toString().trim()
         val zaiKey = etZaiKey.text.toString().trim()
         val zaiModel = etZaiModel.text.toString().trim()
-        tvTestResult.text = "Проверяю связь... ⏳"
-
+        tvTestResult.text = "Проверяю связь..."
         Thread {
-            val report = StringBuilder()
+            val rep = StringBuilder()
             try {
                 val arr = JSONArray(httpGet("$sbUrl/rest/v1/batches?select=*", sbKey))
-                report.append("✅ Supabase: ОК (найдено размеров: ${arr.length()})\n")
-            } catch (e: Exception) {
-                report.append("❌ Supabase ошибка: ${e.message}\n")
-            }
-
-            val endpoints = listOf(
-                "https://api" + ".z.ai/api/paas/v4/chat/completions",
-                "https://open" + ".bigmodel.cn/api/paas/v4/chat/completions"
-            )
-            var zOk = false
-            for (ep in endpoints) {
+                rep.append("Supabase: ОК (${arr.length()} размеров). ")
+            } catch (e: Exception) { rep.append("Supabase ошибка: ${e.message}. ") }
+            val eps = listOf("https://api" + ".z.ai/api/paas/v4/chat/completions", "https://open" + ".bigmodel.cn/api/paas/v4/chat/completions")
+            var ok = false
+            for (ep in eps) {
                 try {
-                    val bodyJson = JSONObject().apply {
-                        put("model", zaiModel)
-                        put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", "Привет")))
-                    }
+                    val body = JSONObject().put("model", zaiModel).put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", "Привет")))
                     val conn = (URL(ep).openConnection() as HttpURLConnection).apply {
                         requestMethod = "POST"
                         setRequestProperty("Authorization", "Bearer $zaiKey")
@@ -141,21 +107,64 @@ clean_block = r"""    private fun updateStockQtyAsync(id: Int, newQty: Int) {
                         connectTimeout = 10000
                         doOutput = true
                     }
-                    OutputStreamWriter(conn.outputStream).use { it.write(bodyJson.toString()) }
-                    if (conn.responseCode in 200..299) {
-                        report.append("✅ Z.ai: ОК (работает через $ep)")
-                        zOk = true
-                        break
-                    }
+                    OutputStreamWriter(conn.outputStream).use { it.write(body.toString()) }
+                    if (conn.responseCode in 200..299) { rep.append("Z.ai: ОК!"); ok = true; break }
                 } catch (_: Exception) {}
             }
-            if (!zOk) report.append("❌ Z.ai: не удалось подключиться")
-            mainHandler.post { tvTestResult.text = report.toString() }
+            if (!ok) rep.append("Z.ai: ошибка ключа или сети")
+            mainHandler.post { tvTestResult.text = rep.toString() }
         }.start()
     }
 
+    private fun httpGet(urlStr: String, apiKey: String): String {
+        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            setRequestProperty("apikey", apiKey)
+            setRequestProperty("Authorization", "Bearer $apiKey")
+            connectTimeout = 10000
+        }
+        if (conn.responseCode !in 200..299) throw Exception("HTTP ${conn.responseCode}")
+        return conn.inputStream.bufferedReader().readText()
+    }
+
+    private fun copyToClipboard(text: String) {
+        if (text.isEmpty()) return
+        val cb = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cb.setPrimaryClip(ClipData.newPlainText("AvitoHelper", text))
+        Toast.makeText(this, "Скопировано!", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun togglePanel() {
+        isPanelOpen = !isPanelOpen
+        if (isPanelOpen) {
+            val txt = ScreenReaderService.grabAndAccumulate()
+            if (txt.isNotEmpty()) etChatInput.setText(txt)
+            panelView.visibility = View.VISIBLE
+        } else { panelView.visibility = View.GONE }
+    }
+
+    private fun startForegroundNotification() {
+        val channelId = "avito_v2_channel"
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(channelId, "Авито Помощник", NotificationManager.IMPORTANCE_LOW)
+            getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
+        }
+        val notif = android.app.Notification.Builder(this, channelId)
+            .setContentTitle("Авито Помощник активен")
+            .setContentText("Нажмите на кнопку ИИ поверх Авито")
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .build()
+        startForeground(1, notif)
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        instance = null
+        if (::bubbleView.isInitialized) windowManager.removeView(bubbleView)
+        if (::panelView.isInitialized) windowManager.removeView(panelView)
+    }
+}
 """
 
-new_text = text[:start_idx] + clean_block + text[end_idx:]
-open(p, "w", encoding="utf-8", newline="\n").write(new_text)
-print("Блок в OverlayService.kt чисто заменён!")
+open(p, "w", encoding="utf-8", newline="\n").write(clean_head + "\n" + tail)
+print("Дубли удалены, чистый финал записан! Строк:", len((clean_head + "\n" + tail).splitlines()))
