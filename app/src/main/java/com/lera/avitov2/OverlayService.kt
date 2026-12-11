@@ -9,804 +9,295 @@ import android.content.ClipboardManager
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.ColorMatrix
-import android.graphics.ColorMatrixColorFilter
-import android.graphics.Matrix
-import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
-import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.provider.MediaStore
+import android.text.Editable
 import android.text.InputType
+import android.text.TextWatcher
+import android.util.Base64
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
-import android.widget.Button
-import android.widget.CheckBox
-import android.widget.EditText
-import android.widget.ImageView
-import android.widget.LinearLayout
-import android.widget.ScrollView
-import android.widget.TextView
-import android.widget.Toast
+import android.widget.*
+import androidx.core.app.NotificationCompat
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
-import java.util.Random
+import java.text.SimpleDateFormat
+import java.util.*
 
 class OverlayService : Service() {
 
     companion object {
         var instance: OverlayService? = null
-        fun onImagePickedFromGallery(uri: Uri) {
-            Handler(Looper.getMainLooper()).post {
-                instance?.handleSelectedImage(uri)
-            }
+        fun onGalleryImagePicked(base64: String) {
+            Handler(Looper.getMainLooper()).post { instance?.handlePickedImage(base64) }
         }
     }
 
-    private lateinit var windowManager: WindowManager
-    private lateinit var bubbleView: TextView
-    private lateinit var panelView: LinearLayout
-    private var isPanelOpen = false
+    private lateinit var wm: WindowManager
+    private lateinit var bubble: TextView
+    private lateinit var panel: LinearLayout
+    private var isOpen = false
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    private lateinit var secChat: LinearLayout
-    private lateinit var secLot: LinearLayout
-    private lateinit var secStock: LinearLayout
-    private lateinit var secPhoto: LinearLayout
-    private lateinit var secSettings: LinearLayout
+    private val sections = mutableMapOf<String, View>()
+    private val tabButtons = mutableMapOf<String, TextView>()
 
     private lateinit var etChatInput: EditText
     private lateinit var etAiOutput: EditText
 
     private var selectedSize = "L"
-    private val selectedNumbers = LinkedHashSet<Int>()
-    private lateinit var etLotChatOut: EditText
-    private lateinit var etLotDescOut: EditText
-    private lateinit var etTplChat: EditText
-    private lateinit var etTplDesc: EditText
+    private var qtyBoy = 0
+    private var qtyGirl = 0
+    private var commissionPct = 8.5
+    private lateinit var tvQtyBoy: TextView
+    private lateinit var tvQtyGirl: TextView
+    private lateinit var tvLotFinance: TextView
+    private lateinit var etClientName: EditText
+    private lateinit var etClientCity: EditText
+    private lateinit var spDelivery: Spinner
+    private lateinit var etCommCustom: EditText
+    private lateinit var etFirstMsg: EditText
+    private lateinit var etLotOutput: EditText
+    private val sizeBtns = mutableMapOf<String, TextView>()
 
-    private lateinit var stockContainer: LinearLayout
+    private var ordersSubTab = "sold"
+    private lateinit var ordersListBox: LinearLayout
+    private lateinit var tvOrdersSummary: TextView
+    private lateinit var btnSubSold: TextView
+    private lateinit var btnSubWait: TextView
 
-    private var currentBitmap: Bitmap? = null
-    private lateinit var ivPhotoPreview: ImageView
+    private lateinit var stockListBox: LinearLayout
+    private lateinit var incomeLogBox: LinearLayout
+    private lateinit var incomeBox: LinearLayout
+    private var incomeSize = "L"
+    private lateinit var etIncBoy: EditText
+    private lateinit var etIncGirl: EditText
+
+    private var currentPhotoB64: String? = null
     private lateinit var etPhotoBadge: EditText
-    private lateinit var btnSavePhoto: Button
+    private lateinit var ivPhotoPreview: ImageView
 
     private lateinit var etSbUrl: EditText
     private lateinit var etSbKey: EditText
     private lateinit var etZaiKey: EditText
-    private lateinit var spZaiModel: android.widget.Spinner
-    private var availableModels = mutableListOf("glm-4.5-air", "glm-4.5-flash", "glm-4.5", "glm-4-air", "glm-4-plus")
+    private lateinit var spZaiModel: Spinner
     private lateinit var tvTestResult: TextView
+    private var availableModels = mutableListOf("glm-4.7-flash", "glm-4.5-flash", "glm-4.6v-flash", "glm-4.5-air", "glm-4.5", "glm-5.3-flash")
 
     private var batchesJson = JSONArray()
     private var stockJson = JSONArray()
+    private var incomeLogJson = JSONArray()
     private var settingsObj = JSONObject()
     private var stopWordsJson = JSONArray()
 
-    private val defaultTplChat = "Итого: 180 * {ШТ} = {СУММА} ₽\nДелать объявление для оформления? 😊"
-    private val defaultTplDesc = "Персональный набор для оформления заказа 🌸\n" +
-            "• Товар: Многоразовые трусики для приучения к горшку\n" +
-            "• Размер: {РАЗМЕР} ({ВЕС}, пояс {ПОЯС})\n" +
-            "• Количество: {ШТ} шт.\n" +
-            "Выбранные расцветки в наборе: {НОМЕРА}"
-
     override fun onBind(intent: Intent?): IBinder? = null
+    private fun prefs() = getSharedPreferences("avito_prefs", Context.MODE_PRIVATE)
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onCreate() {
         super.onCreate()
         instance = this
-        startForegroundNotification()
-        windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+        startFgNotification()
+        wm = getSystemService(WINDOW_SERVICE) as WindowManager
 
         val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else WindowManager.LayoutParams.TYPE_PHONE
 
-        val circleBg = GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor(Color.parseColor("#6C5CE7"))
-            setStroke(4, Color.WHITE)
-        }
-        bubbleView = TextView(this).apply {
-            text = "ИИ"
-            setTextColor(Color.WHITE)
-            textSize = 16f
-            setTypeface(null, Typeface.BOLD)
-            gravity = Gravity.CENTER
-            background = circleBg
-            width = 130
-            height = 130
+        bubble = TextView(this).apply {
+            text = "ИИ"; setTextColor(Color.WHITE); textSize = 15f; typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER; setBackgroundColor(Color.parseColor("#6C5CE7")); setPadding(28, 28, 28, 28)
         }
 
-        val bubbleParams = WindowManager.LayoutParams(
-            130, 130, overlayType,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
-            PixelFormat.TRANSLUCENT
-        ).apply { gravity = Gravity.TOP or Gravity.END; x = 24; y = 320 }
+        val bParams = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
+            overlayType, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT
+        ).apply { gravity = Gravity.TOP or Gravity.END; x = 20; y = 260 }
 
-        var initX = 0; var initY = 0; var touchX = 0f; var touchY = 0f
-        bubbleView.setOnTouchListener { _, event ->
-            when (event.action) {
-                MotionEvent.ACTION_DOWN -> {
-                    initX = bubbleParams.x; initY = bubbleParams.y
-                    touchX = event.rawX; touchY = event.rawY; true
-                }
+        var ix = 0; var iy = 0; var tx = 0f; var ty = 0f
+        bubble.setOnTouchListener { _, ev ->
+            when (ev.action) {
+                MotionEvent.ACTION_DOWN -> { ix = bParams.x; iy = bParams.y; tx = ev.rawX; ty = ev.rawY; true }
                 MotionEvent.ACTION_MOVE -> {
-                    bubbleParams.x = initX + (touchX - event.rawX).toInt()
-                    bubbleParams.y = initY + (event.rawY - touchY).toInt()
-                    windowManager.updateViewLayout(bubbleView, bubbleParams); true
+                    bParams.x = ix + (tx - ev.rawX).toInt(); bParams.y = iy + (ev.rawY - ty).toInt()
+                    wm.updateViewLayout(bubble, bParams); true
                 }
                 MotionEvent.ACTION_UP -> {
-                    if (Math.abs(event.rawX - touchX) < 15 && Math.abs(event.rawY - touchY) < 15) togglePanel()
-                    true
+                    if (Math.abs(ev.rawX - tx) < 15 && Math.abs(ev.rawY - ty) < 15) togglePanel(); true
                 }
                 else -> false
             }
         }
 
-        buildPanelUI()
+        buildMainPanel()
 
-        val panelParams = WindowManager.LayoutParams(
-            (resources.displayMetrics.widthPixels * 0.94).toInt(),
-            (resources.displayMetrics.heightPixels * 0.76).toInt(),
-            overlayType,
-            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
-            PixelFormat.TRANSLUCENT
+        val pParams = WindowManager.LayoutParams(
+            (resources.displayMetrics.widthPixels * 0.95).toInt(),
+            (resources.displayMetrics.heightPixels * 0.78).toInt(),
+            overlayType, WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL, PixelFormat.TRANSLUCENT
         ).apply { gravity = Gravity.CENTER }
 
-        windowManager.addView(panelView, panelParams)
-        windowManager.addView(bubbleView, bubbleParams)
-        loadSupabaseAsync()
+        wm.addView(panel, pParams)
+        wm.addView(bubble, bParams)
+        loadAllDataAsync()
     }
 
-    private fun prefs() = getSharedPreferences("avito_v2_prefs", Context.MODE_PRIVATE)
-
-    private fun buildPanelUI() {
-        panelView = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#F4F6F9"))
-            visibility = View.GONE
+    private fun buildMainPanel() {
+        panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.parseColor("#F4F6F9")); visibility = View.GONE
         }
-
-        val topBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setBackgroundColor(Color.parseColor("#6C5CE7"))
-            setPadding(24, 16, 24, 16)
-            gravity = Gravity.CENTER_VERTICAL
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; setBackgroundColor(Color.parseColor("#6C5CE7")); setPadding(24, 14, 24, 14); gravity = Gravity.CENTER_VERTICAL
         }
-        val tvHeader = TextView(this).apply {
-            text = "Авито Помощник"
-            setTextColor(Color.WHITE)
-            textSize = 16f
-            setTypeface(null, Typeface.BOLD)
+        header.addView(TextView(this).apply {
+            text = "Авито Помощник ИИ"; setTextColor(Color.WHITE); textSize = 15f; typeface = Typeface.DEFAULT_BOLD
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        val btnClose = Button(this).apply {
-            text = "Свернуть ✕"
-            setTextColor(Color.WHITE)
-            setBackgroundColor(Color.parseColor("#5849BE"))
+        })
+        header.addView(TextView(this).apply {
+            text = "Свернуть ✕"; setTextColor(Color.WHITE); setBackgroundColor(Color.parseColor("#5243C2")); setPadding(20, 10, 20, 10)
             setOnClickListener { togglePanel() }
-        }
-        topBar.addView(tvHeader); topBar.addView(btnClose)
-        panelView.addView(topBar)
+        })
+        panel.addView(header)
 
-        val tabBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setBackgroundColor(Color.WHITE)
-            setPadding(8, 8, 8, 8)
+        val tabsBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; setBackgroundColor(Color.parseColor("#E0E4EC")); setPadding(6, 6, 6, 6)
         }
-        val tabNames = listOf("🤖 ИИ", "📦 Лот", "📊 Склад", "🖼 Фото", "⚙️")
-        tabNames.forEachIndexed { idx, name ->
-            val b = Button(this).apply {
-                text = name
-                textSize = 12f
-                setPadding(4, 12, 4, 12)
+        val tabs = listOf("chat" to "🤖 ИИ", "lot" to "📦 Лот", "orders" to "💰 Заказы", "stock" to "📊 Склад", "photo" to "🖼 Фото", "settings" to "⚙️")
+        for ((key, label) in tabs) {
+            val tb = TextView(this).apply {
+                text = label; textSize = 11.5f; typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER; setPadding(4, 14, 4, 14)
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-                setOnClickListener { showSection(idx) }
+                setOnClickListener { switchTab(key) }
             }
-            tabBar.addView(b)
+            tabButtons[key] = tb; tabsBar.addView(tb)
         }
-        panelView.addView(tabBar)
+        panel.addView(tabsBar)
 
         val scroll = ScrollView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
-            setPadding(20, 16, 20, 24)
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f); setPadding(16, 16, 16, 16)
         }
-        val contentHolder = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-
-        secChat = buildChatSection()
-        secLot = buildLotSection()
-        secStock = buildStockSection()
-        secPhoto = buildPhotoSection()
-        secSettings = buildSettingsSection()
-
-        contentHolder.addView(secChat)
-        contentHolder.addView(secLot)
-        contentHolder.addView(secStock)
-        contentHolder.addView(secPhoto)
-        contentHolder.addView(secSettings)
-
-        scroll.addView(contentHolder)
-        panelView.addView(scroll)
-        showSection(0)
+        val container = FrameLayout(this)
+        sections["chat"] = buildChatSection()
+        sections["lot"] = buildLotSection()
+        sections["orders"] = buildOrdersSection()
+        sections["stock"] = buildStockSection()
+        sections["photo"] = buildPhotoSection()
+        sections["settings"] = buildSettingsSection()
+        sections.values.forEach { container.addView(it) }
+        scroll.addView(container); panel.addView(scroll); switchTab("chat")
     }
 
-    private fun showSection(index: Int) {
-        secChat.visibility = if (index == 0) View.VISIBLE else View.GONE
-        secLot.visibility = if (index == 1) View.VISIBLE else View.GONE
-        secStock.visibility = if (index == 2) View.VISIBLE else View.GONE
-        secPhoto.visibility = if (index == 3) View.VISIBLE else View.GONE
-        secSettings.visibility = if (index == 4) View.VISIBLE else View.GONE
-        if (index == 2) loadSupabaseAsync()
+    private fun switchTab(active: String) {
+        for ((k, v) in sections) v.visibility = if (k == active) View.VISIBLE else View.GONE
+        for ((k, b) in tabButtons) {
+            b.setBackgroundColor(if (k == active) Color.parseColor("#6C5CE7") else Color.TRANSPARENT)
+            b.setTextColor(if (k == active) Color.WHITE else Color.parseColor("#222222"))
+        }
+        if (active == "orders") loadOrdersAndWaitlistAsync()
+        if (active == "stock") loadAllDataAsync()
     }
 
-    private fun makeInput(hintText: String, lines: Int = 1, isPassword: Boolean = false): EditText {
-        return EditText(this).apply {
-            hint = hintText
-            setBackgroundColor(Color.WHITE)
-            setPadding(20, 16, 20, 16)
-            textSize = 14f
-            if (lines > 1) {
-                minLines = lines
-                gravity = Gravity.TOP or Gravity.START
-            }
-if (isPassword) inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-val lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-lp.setMargins(0, 8, 0, 14)
-layoutParams = lp
-}
-}
-private fun makeActionBtn(label: String, colorHex: String, onClick: () -> Unit): Button {
-return Button(this).apply {
-text = label
-setTextColor(Color.WHITE)
-setBackgroundColor(Color.parseColor(colorHex))
-setPadding(16, 20, 16, 20)
-val lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-lp.setMargins(0, 4, 0, 12)
-layoutParams = lp
-setOnClickListener { onClick() }
-}
-}
-private fun buildChatSection(): LinearLayout {
-val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-val rowTop = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-val btnRead = Button(this).apply {
-text = "🔄 Считать чат"
-layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-setOnClickListener { etChatInput.setText(ScreenReaderService.grabAndAccumulate()) }
-}
-val btnClear = Button(this).apply {
-text = "🗑 Очистить"
-layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-setOnClickListener {
-ScreenReaderService.clearHistory()
-etChatInput.setText("")
-etAiOutput.setText("")
-Toast.makeText(this@OverlayService, "История очищена", Toast.LENGTH_SHORT).show()
-}
-}
-rowTop.addView(btnRead); rowTop.addView(btnClear)
-box.addView(rowTop)
-etChatInput = makeInput("Переписка с экрана Авито...", 4)
-box.addView(etChatInput)
-box.addView(makeActionBtn("✨ Сгенерировать ответ (Z.ai)", "#6C5CE7") { askAiAsync() })
-etAiOutput = makeInput("Готовый ответ ИИ...", 5)
-box.addView(etAiOutput)
-box.addView(makeActionBtn("📋 Скопировать ответ и свернуть", "#00B894") {
-copyToClipboard(etAiOutput.text.toString())
-togglePanel()
-})
+    private fun buildChatSection(): LinearLayout {
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val topRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        topRow.addView(TextView(this).apply {
+            text = "Переписка с экрана Авито:"; typeface = Typeface.DEFAULT_BOLD
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        topRow.addView(makeSmallBtn("🔄 Считать", "#DFE6E9", "#222222") {
+            val txt = ScreenReaderService.grabAvitoChatText()
+            etChatInput.setText(if (txt.isNotEmpty()) txt else "Откройте диалог в Авито и нажмите Считать")
+            autoFillClientFromScreen(txt)
+        })
+        box.addView(topRow)
+        etChatInput = makeMultilineInput("Текст чата...", 3); box.addView(etChatInput)
+        box.addView(makeActionBtn("✨ Сгенерировать ответ ИИ", "#6C5CE7") { askAiAsync() })
+box.addView(TextView(this).apply { text = "Готовый ответ (можно править):"; typeface = Typeface.DEFAULT_BOLD; setPadding(0, 12, 0, 4) })
+etAiOutput = makeMultilineInput("Здесь появится ответ...", 5); box.addView(etAiOutput)
+box.addView(makeActionBtn("📋 Скопировать ответ", "#00B894") { copyToClipboard(etAiOutput.text.toString()) })
 return box
 }
 private fun buildLotSection(): LinearLayout {
 val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-box.addView(TextView(this).apply { text = "1. Выберите размер:"; setTypeface(null, Typeface.BOLD) })
-val sizeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-listOf("S", "M", "L").forEach { sz ->
-val b = Button(this).apply {
-text = "Размер $sz"
-layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-setOnClickListener {
-selectedSize = sz
-recalcLotTexts()
-Toast.makeText(this@OverlayService, "Выбран размер $sz", Toast.LENGTH_SHORT).show()
+box.addView(TextView(this).apply { text = "1. Выберите размер:"; typeface = Typeface.DEFAULT_BOLD })
+val sizeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, 6, 0, 10) }
+for (sz in listOf("S", "M", "L")) {
+val btn = TextView(this).apply {
+text = "Размер $sz"; gravity = Gravity.CENTER; typeface = Typeface.DEFAULT_BOLD; setPadding(12, 16, 12, 16)
+layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { setMargins(4, 0, 4, 0) }
+setOnClickListener { selectSize(sz) }
 }
-}
-sizeRow.addView(b)
+sizeBtns[sz] = btn; sizeRow.addView(btn)
 }
 box.addView(sizeRow)
-box.addView(TextView(this).apply {
-text = "2. Отметьте номера расцветок:"
-setTypeface(null, Typeface.BOLD)
-setPadding(0, 12, 0, 4)
-})
-val numRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-for (n in 1..6) {
-val cb = CheckBox(this).apply {
-text = "№$n"
-layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-setOnCheckedChangeListener { _, isChecked ->
-if (isChecked) selectedNumbers.add(n) else selectedNumbers.remove(n)
-recalcLotTexts()
+box.addView(TextView(this).apply { text = "2. Количество по полу (180 ₽/шт):"; typeface = Typeface.DEFAULT_BOLD })
+val countersRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, 6, 0, 10) }
+val boyCard = LinearLayout(this).apply {
+orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.WHITE); setPadding(12, 10, 12, 10); gravity = Gravity.CENTER
+layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { setMargins(0, 0, 6, 0) }
 }
+boyCard.addView(TextView(this).apply { text = "👦 Мальчик (М)"; typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.parseColor("#0984E3")) })
+val boyCtrl = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER; setPadding(0, 6, 0, 0) }
+boyCtrl.addView(makeSmallBtn(" - ", "#DFE6E9", "#222222") { if (qtyBoy > 0) { qtyBoy--; updateLotCalculations() } })
+tvQtyBoy = TextView(this).apply { text = "0"; textSize = 18f; typeface = Typeface.DEFAULT_BOLD; setPadding(22, 0, 22, 0) }
+boyCtrl.addView(tvQtyBoy)
+boyCtrl.addView(makeSmallBtn(" + ", "#0984E3", "#FFFFFF") { qtyBoy++; updateLotCalculations() })
+boyCard.addView(boyCtrl)
+val girlCard = LinearLayout(this).apply {
+orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.WHITE); setPadding(12, 10, 12, 10); gravity = Gravity.CENTER
+layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { setMargins(6, 0, 0, 0) }
 }
-numRow.addView(cb)
+girlCard.addView(TextView(this).apply { text = "👧 Девочка (Д)"; typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.parseColor("#E84393")) })
+val girlCtrl = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER; setPadding(0, 6, 0, 0) }
+girlCtrl.addView(makeSmallBtn(" - ", "#DFE6E9", "#222222") { if (qtyGirl > 0) { qtyGirl--; updateLotCalculations() } })
+tvQtyGirl = TextView(this).apply { text = "0"; textSize = 18f; typeface = Typeface.DEFAULT_BOLD; setPadding(22, 0, 22, 0) }
+girlCtrl.addView(tvQtyGirl)
+girlCtrl.addView(makeSmallBtn(" + ", "#E84393", "#FFFFFF") { qtyGirl++; updateLotCalculations() })
+girlCard.addView(girlCtrl)
+countersRow.addView(boyCard); countersRow.addView(girlCard); box.addView(countersRow)
+etClientName = makeInput("Имя клиентки (авто из чата или вручную)", "")
+etClientCity = makeInput("Город получателя (например: Уфа)", "")
+box.addView(etClientName); box.addView(etClientCity)
+val delRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+spDelivery = Spinner(this).apply {
+setBackgroundColor(Color.WHITE); layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.4f)
 }
-box.addView(numRow)
-box.addView(TextView(this).apply { text = "Сообщение в чат:"; setTypeface(null, Typeface.BOLD) })
-etLotChatOut = makeInput("", 2)
-box.addView(etLotChatOut)
-box.addView(makeActionBtn("📋 Скопировать сообщение в чат", "#00B894") {
-copyToClipboard(etLotChatOut.text.toString())
+spDelivery.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, listOf("Авито Доставка", "Яндекс Доставка", "5Post", "Почта России", "СДЭК", "DPD"))
+delRow.addView(spDelivery)
+etCommCustom = EditText(this).apply {
+hint = "Ком. %"; setText("8.5"); inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+setBackgroundColor(Color.WHITE); setPadding(14, 12, 14, 12)
+layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.7f).apply { setMargins(8, 0, 0, 0) }
+addTextChangedListener(object : TextWatcher {
+override fun afterTextChanged(s: Editable?) {
+commissionPct = s?.toString()?.replace(",", ".")?.toDoubleOrNull() ?: 8.5
+updateLotCalculations()
+}
+override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
 })
-box.addView(TextView(this).apply { text = "Описание объявления:"; setTypeface(null, Typeface.BOLD) })
-etLotDescOut = makeInput("", 5)
-box.addView(etLotDescOut)
-box.addView(makeActionBtn("📋 Скопировать описание лота", "#0984E3") {
-copyToClipboard(etLotDescOut.text.toString())
-})
-box.addView(TextView(this).apply {
-text = "✏️ Редактирование шаблонов (сохраняются навсегда):"
-setTypeface(null, Typeface.BOLD)
-setPadding(0, 16, 0, 4)
-})
-etTplChat = makeInput("Шаблон в чат", 2).apply { setText(prefs().getString("tpl_chat", defaultTplChat)) }
-etTplDesc = makeInput("Шаблон описания", 5).apply { setText(prefs().getString("tpl_desc", defaultTplDesc)) }
-box.addView(etTplChat)
-box.addView(etTplDesc)
-box.addView(makeActionBtn("💾 Сохранить шаблоны", "#6C5CE7") {
-prefs().edit()
-.putString("tpl_chat", etTplChat.text.toString())
-.putString("tpl_desc", etTplDesc.text.toString())
-.apply()
-recalcLotTexts()
-Toast.makeText(this, "Шаблоны сохранены! ✅", Toast.LENGTH_SHORT).show()
-})
-recalcLotTexts()
+}
+delRow.addView(etCommCustom); box.addView(delRow)
+tvLotFinance = TextView(this).apply {
+text = "Итого: 0 ₽ | Комиссия: 0 ₽ | Доход: 0 ₽"; typeface = Typeface.DEFAULT_BOLD
+setTextColor(Color.parseColor("#2D3436")); setPadding(0, 8, 0, 6)
+}
+box.addView(tvLotFinance)
+etLotOutput = makeMultilineInput("Текст для отправки клиентке...", 3); box.addView(etLotOutput)
+box.addView(makeActionBtn("📋 Скопировать текст для клиентки", "#00B894") { copyToClipboard(etLotOutput.text.toString()) })
+box.addView(makeActionBtn("📉 Списать со склада и записать заказ", "#6C5CE7") { writeOffOrderAsync() })
+etFirstMsg = makeInput("Первое сообщение клиентки (для поиска в Авито)", ""); box.addView(etFirstMsg)
+box.addView(makeActionBtn("⏳ Нет в наличии -> В лист ожидания", "#E17055") { addToWaitlistAsync() })
+selectSize("L")
 return box
-}
-private fun recalcLotTexts() {
-val count = if (selectedNumbers.isEmpty()) 1 else selectedNumbers.size
-val sum = 180 * count
-val numsStr = if (selectedNumbers.isEmpty()) "не выбраны" else selectedNumbers.sorted().joinToString(", ") { "№ $it" }
-val weightInfo = when (selectedSize) { "S" -> "0–9 кг"; "M" -> "8–12 кг"; else -> "11–18 кг" }
-val waistInfo = when (selectedSize) { "S" -> "уточнить"; "M" -> "19–20 см, тянется до 50–52 см"; else -> "20–21 см, тянется до 54–56 см" }
-val tplC = prefs().getString("tpl_chat", defaultTplChat) ?: defaultTplChat
-val tplD = prefs().getString("tpl_desc", defaultTplDesc) ?: defaultTplDesc
-etLotChatOut.setText(tplC.replace("{ШТ}", count.toString()).replace("{СУММА}", sum.toString()))
-etLotDescOut.setText(
-tplD.replace("{РАЗМЕР}", selectedSize)
-.replace("{ВЕС}", weightInfo)
-.replace("{ПОЯС}", waistInfo)
-.replace("{ШТ}", count.toString())
-.replace("{СУММА}", sum.toString())
-.replace("{НОМЕРА}", numsStr)
-)
-}
-
-    private fun buildStockSection(): LinearLayout {
-        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        box.addView(makeActionBtn("🔄 Обновить остатки из Supabase", "#6C5CE7") { loadSupabaseAsync() })
-        stockContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        box.addView(stockContainer)
-        return box
-    }
-
-    private fun renderStockList() {
-        stockContainer.removeAllViews()
-        if (batchesJson.length() == 0) {
-            stockContainer.addView(TextView(this).apply { text = "Нет данных. Проверьте ключи во вкладке ⚙️" })
-            return
-        }
-        for (i in 0 until batchesJson.length()) {
-            val b = batchesJson.getJSONObject(i)
-            val bId = b.getInt("id")
-            stockContainer.addView(TextView(this).apply {
-                text = b.getString("batch_name")
-                setTextColor(Color.parseColor("#6C5CE7"))
-                setTypeface(null, Typeface.BOLD)
-                setPadding(0, 16, 0, 6)
-            })
-
-            for (j in 0 until stockJson.length()) {
-                val s = stockJson.getJSONObject(j)
-                if (s.getInt("batch_id") == bId) {
-                    val sId = s.getInt("id")
-                    val gender = s.getString("gender")
-                    val qty = s.getInt("quantity")
-
-                    val row = LinearLayout(this).apply {
-                        orientation = LinearLayout.HORIZONTAL
-                        setBackgroundColor(Color.WHITE)
-                        setPadding(20, 12, 20, 12)
-                        gravity = Gravity.CENTER_VERTICAL
-                        val lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-                        lp.setMargins(0, 0, 0, 8)
-                        layoutParams = lp
-                    }
-                    val tvName = TextView(this).apply {
-                        text = "$gender: $qty шт."
-                        textSize = 15f
-                        setTypeface(null, Typeface.BOLD)
-                        layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-                    }
-                    val btnMinus = Button(this).apply {
-                        text = "-1"
-                        setOnClickListener { if (qty > 0) updateStockQtyAsync(sId, qty - 1) }
-                    }
-                    val btnPlus = Button(this).apply {
-                        text = "+1"
-                        setOnClickListener { updateStockQtyAsync(sId, qty + 1) }
-                    }
-                    row.addView(tvName); row.addView(btnMinus); row.addView(btnPlus)
-                    stockContainer.addView(row)
-                }
-            }
-        }
-    }
-
-    private fun buildPhotoSection(): LinearLayout {
-        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        box.addView(makeActionBtn("📂 Выбрать фото из галереи", "#6C5CE7") {
-            val intent = Intent(applicationContext, MainActivity::class.java).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                putExtra("PICK_IMAGE", true)
-            }
-            startActivity(intent)
-        })
-        etPhotoBadge = makeInput("Подпись на фото (например: Набор 5 шт)", 1)
-        box.addView(etPhotoBadge)
-
-        ivPhotoPreview = ImageView(this).apply {
-            adjustViewBounds = true
-            maxHeight = 500
-            visibility = View.GONE
-        }
-        box.addView(ivPhotoPreview)
-
-        btnSavePhoto = makeActionBtn("💾 Сохранить в Галерею", "#00B894") {
-            saveBitmapToGallery()
-        }.apply { visibility = View.GONE }
-        box.addView(btnSavePhoto)
-        return box
-    }
-
-    private fun handleSelectedImage(uri: Uri) {
-        try {
-            val stream = contentResolver.openInputStream(uri)
-            val orig = BitmapFactory.decodeStream(stream) ?: return
-            val rnd = Random()
-
-            val cropW = (orig.width * 0.96).toInt()
-            val cropH = (orig.height * 0.96).toInt()
-            val startX = (orig.width - cropW) / 2
-            val startY = (orig.height - cropH) / 2
-
-            val matrix = Matrix()
-            matrix.postRotate((rnd.nextFloat() * 1.4f) - 0.7f)
-
-            val transformed = Bitmap.createBitmap(orig, startX, startY, cropW, cropH, matrix, true)
-            val result = transformed.copy(Bitmap.Config.ARGB_8888, true)
-            val canvas = Canvas(result)
-
-            val cm = ColorMatrix().apply {
-                val scale = 0.98f + rnd.nextFloat() * 0.04f
-                setScale(scale, scale, scale, 1f)
-            }
-            canvas.drawBitmap(transformed, 0f, 0f, Paint().apply { colorFilter = ColorMatrixColorFilter(cm) })
-
-            val badge = etPhotoBadge.text.toString().trim()
-            if (badge.isNotEmpty()) {
-                val bgPaint = Paint().apply { color = Color.argb(225, 108, 92, 231) }
-                val txtPaint = Paint().apply {
-                    color = Color.WHITE
-                    textSize = (result.width * 0.045f).coerceAtLeast(32f)
-                    typeface = Typeface.DEFAULT_BOLD
-                    isAntiAlias = true
-                }
-                val tw = txtPaint.measureText(badge)
-                canvas.drawRect(30f, result.height - 110f, 86f + tw, result.height - 30f, bgPaint)
-                canvas.drawText(badge, 58f, result.height - 55f, txtPaint)
-            }
-
-            currentBitmap = result
-            ivPhotoPreview.setImageBitmap(result)
-            ivPhotoPreview.visibility = View.VISIBLE
-            btnSavePhoto.visibility = View.VISIBLE
-            showSection(3)
-            if (!isPanelOpen) togglePanel()
-        } catch (e: Exception) {
-            Toast.makeText(this, "Ошибка фото: ${e.message}", Toast.LENGTH_LONG).show()
-        }
-    }
-
-    private fun saveBitmapToGallery() {
-        val bmp = currentBitmap ?: return
-        try {
-            val filename = "avito_unique_${System.currentTimeMillis()}.jpg"
-            val values = ContentValues().apply {
-                put(MediaStore.Images.Media.DISPLAY_NAME, filename)
-                put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/AvitoHelper")
-                }
-            }
-            val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-            if (uri != null) {
-                contentResolver.openOutputStream(uri)?.use { bmp.compress(Bitmap.CompressFormat.JPEG, 92, it) }
-                Toast.makeText(this, "Сохранено в Pictures/AvitoHelper ✅", Toast.LENGTH_LONG).show()
-            }
-        } catch (e: Exception) {
-            Toast.makeText(this, "Ошибка сохранения: ${e.message}", Toast.LENGTH_LONG).show()
-        }
-    }
-
-    private fun buildSettingsSection(): LinearLayout {
-        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-
-        fun addFieldWithPaste(label: String, initial: String, isPass: Boolean = false): EditText {
-            box.addView(TextView(this).apply { text = label; setTypeface(null, Typeface.BOLD) })
-            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            val et = EditText(this).apply {
-                setText(initial)
-                setBackgroundColor(Color.WHITE)
-                setPadding(16, 14, 16, 14)
-                textSize = 13f
-                if (isPass) inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            }
-            val btnPaste = Button(this).apply {
-                text = "📋 Вставить"
-                setOnClickListener {
-                    val cb = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    val clip = cb.primaryClip?.getItemAt(0)?.text?.toString() ?: ""
-                    if (clip.isNotEmpty()) {
-                        et.setText(clip.trim())
-                        Toast.makeText(this@OverlayService, "Вставлено ✅", Toast.LENGTH_SHORT).show()
-                    }
-                }
-            }
-            row.addView(et); row.addView(btnPaste)
-            box.addView(row)
-            return et
-        }
-
-        etSbUrl = addFieldWithPaste("Supabase URL:", prefs().getString("sb_url", "https://supabase.co") ?: "")
-        etSbKey = addFieldWithPaste("Supabase Key:", prefs().getString("sb_key", "") ?: "")
-        etZaiKey = addFieldWithPaste("Z.ai API Key:", prefs().getString("zai_key", "") ?: "", true)
-                spZaiModel = android.widget.Spinner(this).apply {
-            setBackgroundColor(Color.parseColor("#EEF0F5"))
-            setPadding(16, 16, 16, 16)
-        }
-        val adapter = android.widget.ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, availableModels)
-        spZaiModel.adapter = adapter
-        val savedM = prefs().getString("zai_model", "glm-4.5-air") ?: "glm-4.5-air"
-        val idx = availableModels.indexOf(savedM)
-        if (idx >= 0) spZaiModel.setSelection(idx)
-        box.addView(TextView(this).apply { text = "Модель Z.ai (список из базы):"; setTypeface(null, Typeface.BOLD) })
-        box.addView(spZaiModel)
-
-
-        box.addView(makeActionBtn("💾 Сохранить настройки", "#00B894") {
-            prefs().edit()
-                .putString("sb_url", etSbUrl.text.toString().trim().removeSuffix("/"))
-                .putString("sb_key", etSbKey.text.toString().trim())
-                .putString("zai_key", etZaiKey.text.toString().trim())
-                .putString("zai_model", spZaiModel.selectedItem?.toString() ?: "glm-4.5-air")
-                .apply()
-            Toast.makeText(this, "Настройки сохранены ✅", Toast.LENGTH_SHORT).show()
-            loadSupabaseAsync()
-        })
-
-        box.addView(makeActionBtn("🔍 Проверить связь (Supabase + Z.ai)", "#6C5CE7") { testConnectionsAsync() })
-        tvTestResult = TextView(this).apply { textSize = 13f; setPadding(8, 8, 8, 16) }
-        box.addView(tvTestResult)
-        box.addView(makeActionBtn("📋 Скопировать текст ошибки", "#B2BEC3") {
-            copyToClipboard(tvTestResult.text.toString())
-        })
-        return box
-    }
-
-    private fun loadSupabaseAsync() {
-        val sbUrl = prefs().getString("sb_url", "") ?: ""
-        val sbKey = prefs().getString("sb_key", "") ?: ""
-if (sbUrl.isEmpty() || sbKey.isEmpty()) return
-Thread {
-try {
-batchesJson = JSONArray(httpGet("$sbUrl/rest/v1/batches?select=&order=id.asc", sbKey))
-stockJson = JSONArray(httpGet("$sbUrl/rest/v1/stock_items?select=&order=id.asc", sbKey))
-val setArr = JSONArray(httpGet("$sbUrl/rest/v1/store_settings?select=", sbKey))
-if (setArr.length() > 0) settingsObj = setArr.getJSONObject(0)
-stopWordsJson = JSONArray(httpGet("$sbUrl/rest/v1/stop_words?select=", sbKey))
-mainHandler.post { renderStockList() }
-} catch (e: Exception) {
-mainHandler.post {
-stockContainer.removeAllViews()
-stockContainer.addView(TextView(this).apply { text = "Ошибка Supabase: ${e.message}"; setTextColor(Color.RED) })
-}
-}
-}.start()
-}
-    private fun updateStockQtyAsync(id: Int, newQty: Int) {
-        val sbUrl = prefs().getString("sb_url", "") ?: return
-        val sbKey = prefs().getString("sb_key", "") ?: return
-        Thread {
-            try {
-                val conn = (URL("$sbUrl/rest/v1/stock_items?id=eq.$id").openConnection() as HttpURLConnection).apply {
-                    requestMethod = "PATCH"
-                    setRequestProperty("apikey", sbKey.trim())
-                    if (sbKey.trim().startsWith("eyJ")) setRequestProperty("Authorization", "Bearer ${sbKey.trim()}")
-                    setRequestProperty("Content-Type", "application/json")
-                    doOutput = true
-                }
-                OutputStreamWriter(conn.outputStream).use { it.write(JSONObject().put("quantity", newQty).toString()) }
-                conn.responseCode
-                loadSupabaseAsync()
-            } catch (_: Exception) {}
-        }.start()
-    }
-
-    private fun askAiAsync() {
-        val chatText = etChatInput.text.toString().trim()
-        val zaiKey = prefs().getString("zai_key", "") ?: ""
-        val zaiModel = prefs().getString("zai_model", "glm-4.5-flash") ?: "glm-4.5-flash"
-        if (zaiKey.isEmpty()) {
-            Toast.makeText(this, "Укажите API ключ Z.ai во вкладке настроек", Toast.LENGTH_LONG).show()
-            return
-        }
-        etAiOutput.setText("Генерирую ответ...")
-        Thread {
-            val sb = StringBuilder()
-            for (i in 0 until batchesJson.length()) {
-                val b = batchesJson.getJSONObject(i)
-                val bId = b.getInt("id")
-                val avail = mutableListOf<String>()
-                for (j in 0 until stockJson.length()) {
-                    val s = stockJson.getJSONObject(j)
-                    if (s.getInt("batch_id") == bId && s.getInt("quantity") > 0) {
-                        avail.add("${s.getString("gender")}: ${s.getInt("quantity")} шт")
-                    }
-                }
-                sb.append("${b.getString("batch_name")} (${b.getInt("price_per_unit")}р). Вес: ${b.getString("weight_range")}. Замеры: ${b.getString("measurements")}. Остаток: ${if (avail.isEmpty()) "нет" else avail.joinToString(", ")}; ")
-            }
-            val sysPrompt = "Ты — заботливая мама Лера, продаёшь новые многоразовые трусики на Авито из г. Стерлитамак. Общайся тепло и по делу. Склад: $sb Характеристики: ${settingsObj.optString("material_info")}. Доставка: ${settingsObj.optString("delivery_info")}. Правила: не упоминай Озон, ВБ, Ватсап, Телеграм. При заказе напиши: Итого: 180 * ШТ = СУММА руб. Делать объявление для оформления?"
-            val eps = listOf("https://api" + ".z.ai/api/paas/v4/chat/completions", "https://open" + ".bigmodel.cn/api/paas/v4/chat/completions")
-            var reply = ""
-            for (ep in eps) {
-                try {
-                    val body = JSONObject().put("model", zaiModel).put("messages", JSONArray().put(JSONObject().put("role", "system").put("content", sysPrompt)).put(JSONObject().put("role", "user").put("content", chatText)))
-                    val conn = (URL(ep).openConnection() as HttpURLConnection).apply {
-                        requestMethod = "POST"
-                        setRequestProperty("Authorization", "Bearer ${zaiKey.trim()}")
-                        setRequestProperty("Content-Type", "application/json")
-                        connectTimeout = 15000
-                        readTimeout = 25000
-                        doOutput = true
-                    }
-                    OutputStreamWriter(conn.outputStream).use { it.write(body.toString()) }
-                    if (conn.responseCode in 200..299) {
-                        reply = JSONObject(conn.inputStream.bufferedReader().readText()).getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content")
-                        break
-                    } else {
-                        reply = "Ошибка (${conn.responseCode}): ${conn.errorStream?.bufferedReader()?.readText()}"
-                    }
-                } catch (e: Exception) { reply = "Ошибка сети: ${e.message}" }
-            }
-            for (k in 0 until stopWordsJson.length()) {
-                val sw = stopWordsJson.getJSONObject(k)
-                reply = reply.replace(sw.getString("bad_word"), sw.getString("safe_replacement"), ignoreCase = true)
-            }
-            mainHandler.post { etAiOutput.setText(reply) }
-        }.start()
-    }
-
-    private fun translateError(raw: String): String {
-        return when {
-            raw.contains("1305") || raw.contains("429") -> "⏳ Сервер модели временно перегружен (код 429/1305). Выберите другую модель из списка (например, glm-4.7-flash) или нажмите ещё раз."
-            raw.contains("1211") || raw.contains("Unknown Model") -> "❓ Такой модели нет на сервере (код 1211). Выберите другую модель из выпадающего списка."
-            raw.contains("1113") || raw.contains("balance") -> "💳 Эта модель платная, а на балансе 0 (код 1113). Выберите бесплатную модель с окончанием -flash."
-            raw.contains("401") -> "🔑 Неверный ключ или лишний пробел (ошибка 401). Проверьте ключ и нажмите Сохранить."
-            raw.contains("timeout") || raw.contains("Unable to resolve") -> "🌐 Слабый интернет или сервер долго отвечает. Попробуйте ещё раз."
-            else -> "⚠️ Ошибка: $raw"
-        }
-    }
-
-    private fun testConnectionsAsync() {
-        val sbUrl = etSbUrl.text.toString().trim().removeSuffix("/")
-        val sbKey = etSbKey.text.toString().trim()
-        val zaiKey = etZaiKey.text.toString().trim()
-        val zaiModel = spZaiModel.selectedItem?.toString() ?: "glm-4.5-air"
-        tvTestResult.text = "Проверяю связь..."
-        Thread {
-            val rep = StringBuilder()
-            try {
-                val arr = JSONArray(httpGet("$sbUrl/rest/v1/batches?select=*", sbKey))
-                rep.append("Supabase: ОК (${arr.length()} размеров). ")
-            } catch (e: Exception) { rep.append("Supabase ошибка: ${e.message}. ") }
-            val eps = listOf("https://api" + ".z.ai/api/paas/v4/chat/completions", "https://open" + ".bigmodel.cn/api/paas/v4/chat/completions")
-            var ok = false
-            for (ep in eps) {
-                try {
-                    val body = JSONObject().put("model", zaiModel).put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", "Привет")))
-                    val conn = (URL(ep).openConnection() as HttpURLConnection).apply {
-                        requestMethod = "POST"
-                        setRequestProperty("Authorization", "Bearer ${zaiKey.trim()}")
-                        setRequestProperty("Content-Type", "application/json")
-                        connectTimeout = 10000
-                        doOutput = true
-                    }
-                    OutputStreamWriter(conn.outputStream).use { it.write(body.toString()) }
-                    if (conn.responseCode in 200..299) { rep.append("Z.ai: ОК!"); ok = true; break }
-                    else { rep.append("Z.ai (${conn.responseCode}): ${conn.errorStream?.bufferedReader()?.readText()} ") }
-                } catch (e: Exception) { rep.append("Z.ai сеть: ${e.message} ") }
-            }
-            if (!ok) rep.append("Z.ai: ошибка ключа или сети")
-            mainHandler.post { tvTestResult.text = rep.toString() }
-        }.start()
-    }
-
-    private fun httpGet(urlStr: String, apiKey: String): String {
-        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            setRequestProperty("apikey", apiKey.trim())
-            if (apiKey.trim().startsWith("eyJ")) setRequestProperty("Authorization", "Bearer ${apiKey.trim()}")
-            connectTimeout = 10000
-        }
-        if (conn.responseCode !in 200..299) throw Exception("HTTP ${conn.responseCode}")
-        return conn.inputStream.bufferedReader().readText()
-    }
-
-    private fun copyToClipboard(text: String) {
-        if (text.isEmpty()) return
-        val cb = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        cb.setPrimaryClip(ClipData.newPlainText("AvitoHelper", text))
-        Toast.makeText(this, "Скопировано!", Toast.LENGTH_SHORT).show()
-    }
-
-    private fun togglePanel() {
-        isPanelOpen = !isPanelOpen
-        if (isPanelOpen) {
-            val txt = ScreenReaderService.grabAndAccumulate()
-            if (txt.isNotEmpty()) etChatInput.setText(txt)
-            panelView.visibility = View.VISIBLE
-        } else { panelView.visibility = View.GONE }
-    }
-
-    private fun startForegroundNotification() {
-        val channelId = "avito_v2_channel"
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(channelId, "Авито Помощник", NotificationManager.IMPORTANCE_LOW)
-            getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
-        }
-        val notif = android.app.Notification.Builder(this, channelId)
-            .setContentTitle("Авито Помощник активен")
-            .setContentText("Нажмите на кнопку ИИ поверх Авито")
-            .setSmallIcon(android.R.drawable.ic_dialog_info)
-            .build()
-        startForeground(1, notif)
-    }
-
-    override fun onDestroy() {
-        super.onDestroy()
-        instance = null
-        if (::bubbleView.isInitialized) windowManager.removeView(bubbleView)
-        if (::panelView.isInitialized) windowManager.removeView(panelView)
-    }
 }
