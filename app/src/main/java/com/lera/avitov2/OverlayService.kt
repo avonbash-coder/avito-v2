@@ -606,6 +606,9 @@ tplD.replace("{РАЗМЕР}", selectedSize)
         box.addView(makeActionBtn("🔍 Проверить связь (Supabase + Z.ai)", "#6C5CE7") { testConnectionsAsync() })
         tvTestResult = TextView(this).apply { textSize = 13f; setPadding(8, 8, 8, 16) }
         box.addView(tvTestResult)
+        box.addView(makeActionBtn("📋 Скопировать текст ошибки", "#B2BEC3") {
+            copyToClipboard(tvTestResult.text.toString())
+        })
         return box
     }
 
@@ -728,7 +731,8 @@ stockContainer.addView(TextView(this).apply { text = "Ошибка Supabase: ${e
                     }
                     OutputStreamWriter(conn.outputStream).use { it.write(body.toString()) }
                     if (conn.responseCode in 200..299) { rep.append("Z.ai: ОК!"); ok = true; break }
-                } catch (_: Exception) {}
+                    else { rep.append("Z.ai (${conn.responseCode}): ${conn.errorStream?.bufferedReader()?.readText()} ") }
+                } catch (e: Exception) { rep.append("Z.ai сеть: ${e.message} ") }
             }
             if (!ok) rep.append("Z.ai: ошибка ключа или сети")
             mainHandler.post { tvTestResult.text = rep.toString() }
