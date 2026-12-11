@@ -668,20 +668,20 @@ if (s.getInt("batch_id") == bId && s.getInt("quantity") > 0) {
 avail.add("${s.getString("gender")}: ${s.getInt("quantity")} шт")
 }
 }
-stockSummary.append("${b.getString("batch_name")} (${b.getInt("price_per_unit")}₽). Вес: ${b.getString("weight_range")}. Замеры: ${b.getString("measurements")}. Остаток: ${if (avail.isEmpty()) "нет" else avail.joinToString(", ")}
-")
+stockSummary.append("${b.getString("batch_name")} (${b.getInt("price_per_unit")}₽). Вес: ${b.getString("weight_range")}. Замеры: ${b.getString("measurements")}. Остаток: ${if (avail.isEmpty()) "нет" else avail.joinToString(", ")} " +
+") " +
 }
-val sysPrompt = "Ты — заботливая мама в декрете Лера, продаёшь новые многоразовые трусики для приучения к горшку на Авито из г. Стерлитамак.
+val sysPrompt = "Ты — заботливая мама в декрете Лера, продаёшь новые многоразовые трусики для приучения к горшку на Авито из г. Стерлитамак. " +
 " +
-"Общайся тепло, вежливо, по делу.
+"Общайся тепло, вежливо, по делу. " +
 Актуальный склад:
 $stockSummary
 " +
-"Ткань и уход: ${settingsObj.optString("material_info")}
+"Ткань и уход: ${settingsObj.optString("material_info")} " +
 " +
-"Доставка: ${settingsObj.optString("delivery_info")}
+"Доставка: ${settingsObj.optString("delivery_info")} " +
 " +
-"Личный опыт: ${settingsObj.optString("personal_experience")}
+"Личный опыт: ${settingsObj.optString("personal_experience")} " +
 " +
 "ПРАВИЛА: Не упоминай Озон, ВБ, Ватсап, Телеграм. Если покупатель готов брать — напиши расчёт: 'Итого: 180 * ШТ = СУММА ₽. Делать объявление для оформления? 😊'"
 val endpoints = listOf(
@@ -695,8 +695,8 @@ val bodyJson = JSONObject().apply {
 put("model", zaiModel)
 put("messages", JSONArray().apply {
 put(JSONObject().put("role", "system").put("content", sysPrompt))
-put(JSONObject().put("role", "user").put("content", "Переписка из чата Авито:
-$chatText"))
+put(JSONObject().put("role", "user").put("content", "Переписка из чата Авито: " +
+$chatText")) " +
 })
 }
 val conn = (URL(ep).openConnection() as HttpURLConnection).apply {
@@ -736,11 +736,9 @@ Thread {
 val report = StringBuilder()
 try {
 val arr = JSONArray(httpGet("$sbUrl/rest/v1/batches?select=*", sbKey))
-report.append("✅ Supabase: ОК (найдено размеров: ${arr.length()})
-")
+report.append("✅ Supabase: ОК (найдено размеров: ${arr.length()})")
 } catch (e: Exception) {
-report.append("❌ Supabase ошибка: ${e.message}
-")
+report.append("❌ Supabase ошибка: ${e.message}")
 }
 val endpoints = listOf(
 "https://api" + ".z.ai/api/paas/v4/chat/completions",
