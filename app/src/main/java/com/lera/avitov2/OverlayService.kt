@@ -728,17 +728,6 @@ stockContainer.addView(TextView(this).apply { text = "Ошибка Supabase: ${e
         }
     }
 
-    private fun translateError(raw: String): String {
-        return when {
-            raw.contains("1305") || raw.contains("429") -> "⏳ Сервер модели временно перегружен (код 429/1305). Выберите другую модель из списка (например, glm-4.7-flash) или нажмите ещё раз."
-            raw.contains("1211") || raw.contains("Unknown Model") -> "❓ Такой модели нет на сервере (код 1211). Выберите другую модель из выпадающего списка."
-            raw.contains("1113") || raw.contains("balance") -> "💳 Эта модель платная, а на балансе 0 (код 1113). Выберите бесплатную модель с окончанием -flash."
-            raw.contains("401") -> "🔑 Неверный ключ или лишний пробел (ошибка 401). Проверьте ключ и нажмите Сохранить."
-            raw.contains("timeout") || raw.contains("Unable to resolve") -> "🌐 Слабый интернет или сервер долго отвечает. Попробуйте ещё раз."
-            else -> "⚠️ Ошибка: $raw"
-        }
-    }
-
     private fun testConnectionsAsync() {
         val sbUrl = etSbUrl.text.toString().trim().removeSuffix("/")
         val sbKey = etSbKey.text.toString().trim()
