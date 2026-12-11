@@ -90,7 +90,8 @@ class OverlayService : Service() {
     private lateinit var etSbUrl: EditText
     private lateinit var etSbKey: EditText
     private lateinit var etZaiKey: EditText
-    private lateinit var etZaiModel: EditText
+    private lateinit var spZaiModel: android.widget.Spinner
+    private var availableModels = mutableListOf("glm-4.5-air", "glm-4.5-flash", "glm-4.5", "glm-4-air", "glm-4-plus")
     private lateinit var tvTestResult: TextView
 
     private var batchesJson = JSONArray()
@@ -597,7 +598,7 @@ tplD.replace("{РАЗМЕР}", selectedSize)
                 .putString("sb_url", etSbUrl.text.toString().trim().removeSuffix("/"))
                 .putString("sb_key", etSbKey.text.toString().trim())
                 .putString("zai_key", etZaiKey.text.toString().trim())
-                .putString("zai_model", etZaiModel.text.toString().trim())
+                .putString("zai_model", spZaiModel.selectedItem?.toString() ?: "glm-4.5-air")
                 .apply()
             Toast.makeText(this, "Настройки сохранены ✅", Toast.LENGTH_SHORT).show()
             loadSupabaseAsync()
@@ -709,7 +710,7 @@ stockContainer.addView(TextView(this).apply { text = "Ошибка Supabase: ${e
         val sbUrl = etSbUrl.text.toString().trim().removeSuffix("/")
         val sbKey = etSbKey.text.toString().trim()
         val zaiKey = etZaiKey.text.toString().trim()
-        val zaiModel = etZaiModel.text.toString().trim()
+        val zaiModel = spZaiModel.selectedItem?.toString() ?: "glm-4.5-air"
         tvTestResult.text = "Проверяю связь..."
         Thread {
             val rep = StringBuilder()
