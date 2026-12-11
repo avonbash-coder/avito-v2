@@ -14,18 +14,22 @@ class ScreenReaderService : AccessibilityService() {
             "В сети", "Был(а) в сети", "Отправить", "Авито Доставка", "Показать ещё"
         )
 
-        fun clearHistory() { collectedMessages.clear() }
+        fun clearHistory() {
+            collectedMessages.clear()
+        }
 
-        fun grabAndAccumulate(): String {
-            val service = instance ?: return collectedMessages.joinToString("\n")
-            val windows = service.windows
-            if (!windows.isNullOrEmpty()) {
-                for (w in windows) {
-                    val root = w.root ?: continue
-                    if (root.packageName?.toString() == "com.avito.android") collectText(root)
+        fun grabAvitoChatText(): String {
+            val service = instance
+            if (service != null) {
+                val windows = service.windows
+                if (!windows.isNullOrEmpty()) {
+                    for (w in windows) {
+                        val root = w.root ?: continue
+                        if (root.packageName?.toString() == "com.avito.android") collectText(root)
+                    }
+                } else {
+                    service.rootInActiveWindow?.let { collectText(it) }
                 }
-            } else {
-                service.rootInActiveWindow?.let { collectText(it) }
             }
             return collectedMessages.joinToString("\n")
         }
@@ -40,10 +44,19 @@ class ScreenReaderService : AccessibilityService() {
         }
     }
 
-    override fun onServiceConnected() { super.onServiceConnected(); instance = this }
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (event?.packageName?.toString() == "com.avito.android") grabAndAccumulate()
+    override fun onServiceConnected() {
+        super.onServiceConnected()
+        instance = this
     }
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (event?.packageName?.toString() == "com.avito.android") grabAvitoChatText()
+    }
+
     override fun onInterrupt() {}
-    override fun onDestroy() { super.onDestroy(); instance = null }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        instance = null
+    }
 }

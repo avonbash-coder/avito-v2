@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.util.Base64
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -35,7 +36,7 @@ class MainActivity : Activity() {
         }
 
         val title = TextView(this).apply {
-            text = "Авито Помощник v2.0"
+            text = "Авито Помощник v3.0"
             textSize = 24f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.parseColor("#2D3436"))
@@ -112,7 +113,14 @@ class MainActivity : Activity() {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == 1001) {
             if (resultCode == Activity.RESULT_OK && data?.data != null) {
-                OverlayService.onImagePickedFromGallery(data.data!!)
+                try {
+                    val bytes = contentResolver.openInputStream(data.data!!)?.use { it.readBytes() }
+                    if (bytes != null) {
+                        OverlayService.onImagePickedFromGallery(Base64.encodeToString(bytes, Base64.DEFAULT))
+                    }
+                } catch (e: Exception) {
+                    Toast.makeText(this, "Ошибка чтения фото: ${e.message}", Toast.LENGTH_LONG).show()
+                }
             }
             finish()
         }
