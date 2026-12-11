@@ -590,7 +590,7 @@ tplD.replace("{РАЗМЕР}", selectedSize)
         etSbUrl = addFieldWithPaste("Supabase URL:", prefs().getString("sb_url", "https://supabase.co") ?: "")
         etSbKey = addFieldWithPaste("Supabase Key:", prefs().getString("sb_key", "") ?: "")
         etZaiKey = addFieldWithPaste("Z.ai API Key:", prefs().getString("zai_key", "") ?: "", true)
-        etZaiModel = addFieldWithPaste("Модель Z.ai:", prefs().getString("zai_model", "glm-4-flash") ?: "glm-4-flash")
+        etZaiModel = addFieldWithPaste("Модель Z.ai:", prefs().getString("zai_model", "glm-4.5-flash") ?: "glm-4.5-flash")
 
         box.addView(makeActionBtn("💾 Сохранить настройки", "#00B894") {
             prefs().edit()
@@ -606,9 +606,6 @@ tplD.replace("{РАЗМЕР}", selectedSize)
         box.addView(makeActionBtn("🔍 Проверить связь (Supabase + Z.ai)", "#6C5CE7") { testConnectionsAsync() })
         tvTestResult = TextView(this).apply { textSize = 13f; setPadding(8, 8, 8, 16) }
         box.addView(tvTestResult)
-        box.addView(makeActionBtn("📋 Скопировать текст ошибки", "#B2BEC3") {
-            copyToClipboard(tvTestResult.text.toString())
-        })
         box.addView(makeActionBtn("📋 Скопировать текст ошибки", "#B2BEC3") {
             copyToClipboard(tvTestResult.text.toString())
         })
@@ -642,8 +639,8 @@ stockContainer.addView(TextView(this).apply { text = "Ошибка Supabase: ${e
             try {
                 val conn = (URL("$sbUrl/rest/v1/stock_items?id=eq.$id").openConnection() as HttpURLConnection).apply {
                     requestMethod = "PATCH"
-                    setRequestProperty("apikey", sbKey)
-                    setRequestProperty("Authorization", "Bearer $sbKey")
+                    setRequestProperty("apikey", sbKey.trim())
+                    if (sbKey.trim().startsWith("eyJ")) setRequestProperty("Authorization", "Bearer ${sbKey.trim()}")
                     setRequestProperty("Content-Type", "application/json")
                     doOutput = true
                 }
@@ -657,7 +654,7 @@ stockContainer.addView(TextView(this).apply { text = "Ошибка Supabase: ${e
     private fun askAiAsync() {
         val chatText = etChatInput.text.toString().trim()
         val zaiKey = prefs().getString("zai_key", "") ?: ""
-        val zaiModel = prefs().getString("zai_model", "glm-4-flash") ?: "glm-4-flash"
+        val zaiModel = prefs().getString("zai_model", "glm-4.5-flash") ?: "glm-4.5-flash"
         if (zaiKey.isEmpty()) {
             Toast.makeText(this, "Укажите API ключ Z.ai во вкладке настроек", Toast.LENGTH_LONG).show()
             return
@@ -685,7 +682,7 @@ stockContainer.addView(TextView(this).apply { text = "Ошибка Supabase: ${e
                     val body = JSONObject().put("model", zaiModel).put("messages", JSONArray().put(JSONObject().put("role", "system").put("content", sysPrompt)).put(JSONObject().put("role", "user").put("content", chatText)))
                     val conn = (URL(ep).openConnection() as HttpURLConnection).apply {
                         requestMethod = "POST"
-                        setRequestProperty("Authorization", "Bearer $zaiKey")
+                        setRequestProperty("Authorization", "Bearer ${zaiKey.trim()}")
                         setRequestProperty("Content-Type", "application/json")
                         connectTimeout = 15000
                         readTimeout = 25000
@@ -727,7 +724,7 @@ stockContainer.addView(TextView(this).apply { text = "Ошибка Supabase: ${e
                     val body = JSONObject().put("model", zaiModel).put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", "Привет")))
                     val conn = (URL(ep).openConnection() as HttpURLConnection).apply {
                         requestMethod = "POST"
-                        setRequestProperty("Authorization", "Bearer $zaiKey")
+                        setRequestProperty("Authorization", "Bearer ${zaiKey.trim()}")
                         setRequestProperty("Content-Type", "application/json")
                         connectTimeout = 10000
                         doOutput = true
@@ -745,8 +742,8 @@ stockContainer.addView(TextView(this).apply { text = "Ошибка Supabase: ${e
     private fun httpGet(urlStr: String, apiKey: String): String {
         val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
-            setRequestProperty("apikey", apiKey)
-            setRequestProperty("Authorization", "Bearer $apiKey")
+            setRequestProperty("apikey", apiKey.trim())
+            if (apiKey.trim().startsWith("eyJ")) setRequestProperty("Authorization", "Bearer ${apiKey.trim()}")
             connectTimeout = 10000
         }
         if (conn.responseCode !in 200..299) throw Exception("HTTP ${conn.responseCode}")
