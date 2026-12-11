@@ -597,7 +597,7 @@ tplD.replace("{РАЗМЕР}", selectedSize)
         }
         val adapter = android.widget.ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, availableModels)
         spZaiModel.adapter = adapter
-        val savedM = prefs.getString("zai_model", "glm-4.5-air") ?: "glm-4.5-air"
+        val savedM = prefs().getString("zai_model", "glm-4.5-air") ?: "glm-4.5-air"
         val idx = availableModels.indexOf(savedM)
         if (idx >= 0) spZaiModel.setSelection(idx)
         box.addView(TextView(this).apply { text = "Модель Z.ai (список из базы):"; setTypeface(null, Typeface.BOLD) })
