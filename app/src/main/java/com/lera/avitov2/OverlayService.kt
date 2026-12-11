@@ -140,7 +140,7 @@ class OverlayService : Service() {
     override fun onCreate() {
         super.onCreate()
         instance = this
-        startForegroundNotification()
+        startFgNotification()
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
 
         val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
