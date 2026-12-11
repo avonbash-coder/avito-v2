@@ -609,6 +609,9 @@ tplD.replace("{РАЗМЕР}", selectedSize)
         box.addView(makeActionBtn("📋 Скопировать текст ошибки", "#B2BEC3") {
             copyToClipboard(tvTestResult.text.toString())
         })
+        box.addView(makeActionBtn("📋 Скопировать текст ошибки", "#B2BEC3") {
+            copyToClipboard(tvTestResult.text.toString())
+        })
         return box
     }
 
