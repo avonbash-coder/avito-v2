@@ -591,7 +591,18 @@ tplD.replace("{РАЗМЕР}", selectedSize)
         etSbUrl = addFieldWithPaste("Supabase URL:", prefs().getString("sb_url", "https://supabase.co") ?: "")
         etSbKey = addFieldWithPaste("Supabase Key:", prefs().getString("sb_key", "") ?: "")
         etZaiKey = addFieldWithPaste("Z.ai API Key:", prefs().getString("zai_key", "") ?: "", true)
-        etZaiModel = addFieldWithPaste("Модель Z.ai:", prefs().getString("zai_model", "glm-4.5-flash") ?: "glm-4.5-flash")
+                spZaiModel = android.widget.Spinner(this).apply {
+            setBackgroundColor(Color.parseColor("#EEF0F5"))
+            setPadding(16, 16, 16, 16)
+        }
+        val adapter = android.widget.ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, availableModels)
+        spZaiModel.adapter = adapter
+        val savedM = prefs.getString("zai_model", "glm-4.5-air") ?: "glm-4.5-air"
+        val idx = availableModels.indexOf(savedM)
+        if (idx >= 0) spZaiModel.setSelection(idx)
+        box.addView(TextView(this).apply { text = "Модель Z.ai (список из базы):"; setTypeface(null, Typeface.BOLD) })
+        box.addView(spZaiModel)
+
 
         box.addView(makeActionBtn("💾 Сохранить настройки", "#00B894") {
             prefs().edit()
