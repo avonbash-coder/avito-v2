@@ -176,7 +176,8 @@ class OverlayService : Service() {
 
         val circleBg = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
-            setColor(Color.parseColor("#6C5CE7"))
+            setColors(intArrayOf(Color.parseColor("#CB11AB"), Color.parseColor("#7D256F")))
+            orientation = GradientDrawable.Orientation.TL_BR
             setStroke(4, Color.WHITE)
         }
         bubble = TextView(this).apply {
@@ -236,18 +237,21 @@ class OverlayService : Service() {
     private fun buildPanelUI() {
         panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#F4F6F9"))
+            setBackgroundColor(Color.parseColor("#F2F1F6"))
             visibility = View.GONE
         }
 
         val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setBackgroundColor(Color.parseColor("#6C5CE7"))
+            background = GradientDrawable().apply {
+                setColors(intArrayOf(Color.parseColor("#CB11AB"), Color.parseColor("#7D256F")))
+                orientation = GradientDrawable.Orientation.TL_BR
+            }
             setPadding(24, 16, 24, 16)
             gravity = Gravity.CENTER_VERTICAL
         }
         topBar.addView(TextView(this).apply {
-            text = "Авито Помощник v3.3.1"
+            text = "Авито Помощник v3.4"
             setTextColor(Color.WHITE)
             textSize = 16f
             setTypeface(null, Typeface.BOLD)
@@ -256,7 +260,7 @@ class OverlayService : Service() {
         topBar.addView(Button(this).apply {
             text = "Свернуть ✕"
             setTextColor(Color.WHITE)
-            setBackgroundColor(Color.parseColor("#5849BE"))
+            background = roundedBg("#A50E8C", 18)
             setOnClickListener { togglePanel() }
         })
         panel.addView(topBar)
@@ -273,6 +277,7 @@ class OverlayService : Service() {
                 textSize = 10f
                 setPadding(4, 12, 4, 12)
                 setTextColor(Color.parseColor("#2D3436"))
+                background = roundedBg("#FFFFFF", 10)
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                 setOnClickListener { showSection(idx) }
             }
@@ -303,7 +308,7 @@ class OverlayService : Service() {
     private fun showSection(index: Int) {
         for (i in sectionKeys.indices) {
             sections[sectionKeys[i]]?.visibility = if (i == index) View.VISIBLE else View.GONE
-            tabBtns[i].setBackgroundColor(if (i == index) Color.parseColor("#6C5CE7") else Color.WHITE)
+            tabBtns[i].background = roundedBg(if (i == index) "#CB11AB" else "#FFFFFF", 10)
             tabBtns[i].setTextColor(if (i == index) Color.WHITE else Color.parseColor("#2D3436"))
         }
         when (sectionKeys[index]) {
@@ -322,12 +327,12 @@ class OverlayService : Service() {
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
 
         val rowTop = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        rowTop.addView(makeSmallBtn("🔄 Считать чат", "#6C5CE7", "#FFFFFF") {
+        rowTop.addView(makeSmallBtn("🔄 Считать чат", "#CB11AB", "#FFFFFF") {
             val txt = ScreenReaderService.grabAvitoChatText()
             etChatInput.setText(txt)
             autoFillClientFromScreen(txt)
         })
-        rowTop.addView(makeSmallBtn("🗑 Очистить", "#DFE6E9", "#222222") {
+        rowTop.addView(makeSmallBtn("🗑 Очистить", "#F1F1F5", "#222222") {
             ScreenReaderService.clearHistory()
             etChatInput.setText("")
             etAiOutput.setText("")
@@ -338,7 +343,7 @@ class OverlayService : Service() {
         etChatInput = makeMultilineInput("Переписка с экрана Авито...", 4)
         box.addView(etChatInput)
 
-        box.addView(makeActionBtn("✨ Сгенерировать ответ (Z.ai)", "#6C5CE7") { askAiAsync() })
+        box.addView(makeActionBtn("✨ Сгенерировать ответ (Z.ai)", "#CB11AB") { askAiAsync() })
 
         etAiOutput = makeMultilineInput("Готовый ответ ИИ...", 5)
         box.addView(etAiOutput)
@@ -361,7 +366,7 @@ class OverlayService : Service() {
             text = "💬 Живые чаты Авито:"; typeface = Typeface.DEFAULT_BOLD
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         })
-        topRow.addView(makeSmallBtn("🔄 Обновить", "#DFE6E9", "#222222") { loadAvitoChatsAsync() })
+        topRow.addView(makeSmallBtn("🔄 Обновить", "#F1F1F5", "#222222") { loadAvitoChatsAsync() })
         box.addView(topRow)
         tvAvChatsStatus = TextView(this).apply {
             text = "Нажми 🔄 Обновить — подтяну переписки прямо из Авито."; textSize = 12f; setTextColor(Color.DKGRAY); setPadding(0, 6, 0, 8)
@@ -372,7 +377,7 @@ class OverlayService : Service() {
 
         boxAvConv = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
         val convTop = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, 8, 0, 4) }
-        convTop.addView(makeSmallBtn("↩ К списку", "#0984E3", "#FFFFFF") {
+        convTop.addView(makeSmallBtn("↩ К списку", "#8D297F", "#FFFFFF") {
             boxAvConv.visibility = View.GONE
             listAvChats.visibility = View.VISIBLE
         })
@@ -384,12 +389,12 @@ class OverlayService : Service() {
         boxAvConv.addView(convTop)
         boxAvMsgs = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, 6, 0, 6) }
         boxAvConv.addView(boxAvMsgs)
-        boxAvConv.addView(makeActionBtn("✨ Черновик ИИ по этой переписке", "#6C5CE7") { genAvChatDraftAsync() })
+        boxAvConv.addView(makeActionBtn("✨ Черновик ИИ по этой переписке", "#CB11AB") { genAvChatDraftAsync() })
         etAvDraft = makeMultilineInput("Черновик ответа — можно отредактировать...", 4)
         boxAvConv.addView(etAvDraft)
         val sendRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         sendRow.addView(makeSmallBtn("📤 Отправить", "#00B894", "#FFFFFF") { sendAvChatMessageAsync() })
-        sendRow.addView(makeSmallBtn("📋 Скопировать", "#DFE6E9", "#222222") { copyToClipboard(etAvDraft.text.toString()) })
+        sendRow.addView(makeSmallBtn("📋 Скопировать", "#F1F1F5", "#222222") { copyToClipboard(etAvDraft.text.toString()) })
         sendRow.addView(makeSmallBtn("👁 Прочитано", "#B2BEC3", "#FFFFFF") { markAvChatReadAsync() })
         boxAvConv.addView(sendRow)
         boxAvConv.addView(TextView(this).apply {
@@ -397,7 +402,7 @@ class OverlayService : Service() {
             textSize = 10.5f; setTextColor(Color.GRAY); setPadding(0, 6, 0, 2)
         })
         tvAvSendStatus = TextView(this).apply {
-            textSize = 12.5f; typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.parseColor("#0984E3")); setPadding(0, 2, 0, 8)
+            textSize = 12.5f; typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.parseColor("#8D297F")); setPadding(0, 2, 0, 8)
         }
         boxAvConv.addView(tvAvSendStatus)
         box.addView(boxAvConv)
@@ -478,7 +483,7 @@ class OverlayService : Service() {
             val unread = c.optJSONObject("counters")?.optInt("unread", 0) ?: 0
             val card = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
-                setBackgroundColor(Color.WHITE)
+                background = roundedBg("#FFFFFF", 14)
                 setPadding(14, 10, 14, 10)
                 layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(0, 0, 0, 8) }
                 setOnClickListener { openAvChatAsync(chatId, displayTitle) }
@@ -490,7 +495,7 @@ class OverlayService : Service() {
             })
             if (unread > 0) topRow.addView(TextView(this).apply {
                 text = "🔴 $unread"; typeface = Typeface.DEFAULT_BOLD; textSize = 11f
-                setBackgroundColor(Color.parseColor("#FF7675")); setTextColor(Color.WHITE); setPadding(8, 2, 8, 2)
+                background = roundedBg("#FF7675", 8); setTextColor(Color.WHITE); setPadding(8, 2, 8, 2)
             })
             card.addView(topRow)
             card.addView(TextView(this).apply {
@@ -586,7 +591,7 @@ class OverlayService : Service() {
                 text = (if (isMine) "🛍 " else "🙋 ") + time + "\n" + msgText
                 textSize = 13f
                 setPadding(14, 10, 14, 10)
-                setBackgroundColor(if (isMine) Color.parseColor("#D1F2EB") else Color.WHITE)
+                background = roundedBg(if (isMine) "#F6DCF6" else "#FFFFFF", 12)
                 setTextIsSelectable(true)
                 layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(0, 2, 0, 2) }
             })
@@ -813,7 +818,7 @@ class OverlayService : Service() {
             text = "Мальчик:"; typeface = Typeface.DEFAULT_BOLD
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         })
-        boyRow.addView(makeSmallBtn("-", "#DFE6E9", "#222222") { if (qtyBoy > 0) { qtyBoy-- }; updateLotCalculations() })
+        boyRow.addView(makeSmallBtn("-", "#F1F1F5", "#222222") { if (qtyBoy > 0) { qtyBoy-- }; updateLotCalculations() })
         tvQtyBoy = TextView(this).apply {
             text = "0"; typeface = Typeface.DEFAULT_BOLD; textSize = 15f; setPadding(16, 0, 16, 0)
         }
@@ -826,7 +831,7 @@ class OverlayService : Service() {
             text = "Девочка:"; typeface = Typeface.DEFAULT_BOLD
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         })
-        girlRow.addView(makeSmallBtn("-", "#DFE6E9", "#222222") { if (qtyGirl > 0) { qtyGirl-- }; updateLotCalculations() })
+        girlRow.addView(makeSmallBtn("-", "#F1F1F5", "#222222") { if (qtyGirl > 0) { qtyGirl-- }; updateLotCalculations() })
         tvQtyGirl = TextView(this).apply {
             text = "0"; typeface = Typeface.DEFAULT_BOLD; textSize = 15f; setPadding(16, 0, 16, 0)
         }
@@ -844,7 +849,7 @@ class OverlayService : Service() {
 
         spDelivery = Spinner(this).apply {
             adapter = ArrayAdapter(this@OverlayService, android.R.layout.simple_spinner_dropdown_item, listOf("Авито Доставка", "Яндекс Доставка", "5Post", "Почта России", "СДЭК", "DPD"))
-            setBackgroundColor(Color.WHITE)
+            background = roundedBg("#FFFFFF", 12, "#E7DFEE")
         }
         box.addView(spDelivery)
 
@@ -872,7 +877,7 @@ class OverlayService : Service() {
         })
         etLotOutput = makeMultilineInput("", 4)
         box.addView(etLotOutput)
-        box.addView(makeActionBtn("📋 Скопировать предложение", "#0984E3") {
+        box.addView(makeActionBtn("📋 Скопировать предложение", "#8D297F") {
             copyToClipboard(etLotOutput.text.toString())
         })
 
@@ -888,7 +893,7 @@ class OverlayService : Service() {
     private fun selectSize(sz: String) {
         selectedSize = sz
         for ((k, b) in sizeBtns) {
-            b.setBackgroundColor(if (k == sz) Color.parseColor("#6C5CE7") else Color.WHITE)
+            b.background = roundedBg(if (k == sz) "#CB11AB" else "#FFFFFF", 10, "#E7DFEE")
             b.setTextColor(if (k == sz) Color.WHITE else Color.parseColor("#222222"))
         }
         updateLotCalculations()
@@ -934,10 +939,10 @@ class OverlayService : Service() {
         subRow.addView(btnSubSold); subRow.addView(btnSubWait); box.addView(subRow)
 
         val pRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, 2, 0, 6) }
-        pRow.addView(makeSmallBtn("Все", "#DFE6E9", "#222222") { periodMode = "all"; dateFilterBox.visibility = View.GONE; loadOrdersAndWaitlistAsync() })
-        pRow.addView(makeSmallBtn("Сегодня", "#DFE6E9", "#222222") { periodMode = "today"; dateFilterBox.visibility = View.GONE; loadOrdersAndWaitlistAsync() })
-        pRow.addView(makeSmallBtn("Месяц", "#DFE6E9", "#222222") { periodMode = "month"; dateFilterBox.visibility = View.GONE; loadOrdersAndWaitlistAsync() })
-        pRow.addView(makeSmallBtn("📅 Даты", "#DFE6E9", "#222222") {
+        pRow.addView(makeSmallBtn("Все", "#F1F1F5", "#222222") { periodMode = "all"; dateFilterBox.visibility = View.GONE; loadOrdersAndWaitlistAsync() })
+        pRow.addView(makeSmallBtn("Сегодня", "#F1F1F5", "#222222") { periodMode = "today"; dateFilterBox.visibility = View.GONE; loadOrdersAndWaitlistAsync() })
+        pRow.addView(makeSmallBtn("Месяц", "#F1F1F5", "#222222") { periodMode = "month"; dateFilterBox.visibility = View.GONE; loadOrdersAndWaitlistAsync() })
+        pRow.addView(makeSmallBtn("📅 Даты", "#F1F1F5", "#222222") {
             periodMode = "custom"
             dateFilterBox.visibility = if (dateFilterBox.visibility == View.VISIBLE) View.GONE else View.VISIBLE
         })
@@ -952,12 +957,12 @@ class OverlayService : Service() {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { setMargins(6, 0, 6, 0) }
         }
         dateFilterBox.addView(etDateFrom); dateFilterBox.addView(etDateTo)
-        dateFilterBox.addView(makeSmallBtn("ОК", "#6C5CE7", "#FFFFFF") { loadOrdersAndWaitlistAsync() })
+        dateFilterBox.addView(makeSmallBtn("ОК", "#CB11AB", "#FFFFFF") { loadOrdersAndWaitlistAsync() })
         box.addView(dateFilterBox)
 
         waitEditBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; visibility = View.GONE
-            setBackgroundColor(Color.parseColor("#E8F0FE")); setPadding(14, 12, 14, 14)
+            background = roundedBg("#F7E8F7", 14); setPadding(14, 12, 14, 14)
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(0, 0, 0, 8) }
         }
         waitEditBox.addView(TextView(this).apply { text = "✏️ Изменение записи листа ожидания"; typeface = Typeface.DEFAULT_BOLD })
@@ -965,7 +970,7 @@ class OverlayService : Service() {
         waitEditBox.addView(etWaitEditName)
         spWaitEditSize = Spinner(this).apply {
             adapter = ArrayAdapter(this@OverlayService, android.R.layout.simple_spinner_dropdown_item, listOf("Размер S", "Размер M", "Размер L"))
-            setBackgroundColor(Color.WHITE)
+            background = roundedBg("#FFFFFF", 12, "#E7DFEE")
         }
         waitEditBox.addView(spWaitEditSize)
         val waitQtyRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
@@ -987,7 +992,7 @@ class OverlayService : Service() {
         waitEditBox.addView(etWaitEditMsg)
         val waitEditBtns = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         waitEditBtns.addView(makeSmallBtn("💾 Сохранить", "#00B894", "#FFFFFF") { saveWaitlistEditAsync() })
-        waitEditBtns.addView(makeSmallBtn("✖ Отмена", "#DFE6E9", "#222222") {
+        waitEditBtns.addView(makeSmallBtn("✖ Отмена", "#F1F1F5", "#222222") {
             editingWaitId = -1
             waitEditBox.visibility = View.GONE
             ordersListBox.visibility = View.VISIBLE
@@ -996,7 +1001,7 @@ class OverlayService : Service() {
         box.addView(waitEditBox)
 
         val sumCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.WHITE); setPadding(12, 10, 12, 10)
+            orientation = LinearLayout.VERTICAL; background = roundedBg("#FFFFFF", 14); setPadding(12, 10, 12, 10)
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(0, 4, 0, 8) }
         }
         tvOrdersSummary = TextView(this).apply { text = "Загрузка..."; typeface = Typeface.DEFAULT_BOLD; textSize = 13f }
@@ -1023,11 +1028,11 @@ class OverlayService : Service() {
         topRow.addView(makeSmallBtn("📥 Приход", "#00B894", "#FFFFFF") {
             incomeBox.visibility = if (incomeBox.visibility == View.VISIBLE) View.GONE else View.VISIBLE
         })
-        topRow.addView(makeSmallBtn("🔄", "#DFE6E9", "#222222") { loadAllDataAsync() })
+        topRow.addView(makeSmallBtn("🔄", "#F1F1F5", "#222222") { loadAllDataAsync() })
         box.addView(topRow)
 
         incomeBox = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.WHITE); setPadding(16, 14, 16, 14); visibility = View.GONE
+            orientation = LinearLayout.VERTICAL; background = roundedBg("#FFFFFF", 14); setPadding(16, 14, 16, 14); visibility = View.GONE
         }
         incomeBox.addView(TextView(this).apply {
             text = "Оформить приход новой партии:"; typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.parseColor("#00B894"))
@@ -1068,7 +1073,7 @@ class OverlayService : Service() {
     private fun buildPhotoSection(): LinearLayout {
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         box.addView(TextView(this).apply { text = "Уникализация фото перед публикацией:"; typeface = Typeface.DEFAULT_BOLD })
-        box.addView(makeActionBtn("📂 Выбрать фото из галереи", "#6C5CE7") {
+        box.addView(makeActionBtn("📂 Выбрать фото из галереи", "#CB11AB") {
             startActivity(Intent(this@OverlayService, MainActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 putExtra("PICK_IMAGE", true)
@@ -1089,7 +1094,7 @@ class OverlayService : Service() {
         etSbKey = addFieldWithPaste("Supabase Key:", prefs().getString("sb_key", "") ?: "", true)
         etZaiKey = addFieldWithPaste("Z.ai API Key:", prefs().getString("zai_key", "") ?: "", true)
 
-        spZaiModel = Spinner(this).apply { setBackgroundColor(Color.WHITE); setPadding(16, 16, 16, 16) }
+        spZaiModel = Spinner(this).apply { background = roundedBg("#FFFFFF", 12, "#E7DFEE"); setPadding(16, 16, 16, 16) }
         spZaiModel.adapter = ArrayAdapter(this@OverlayService, android.R.layout.simple_spinner_dropdown_item, availableModels)
         val savedM = prefs().getString("zai_model", "glm-4.7-flash") ?: "glm-4.7-flash"
         val idx = availableModels.indexOf(savedM)
@@ -1114,28 +1119,28 @@ class OverlayService : Service() {
             Toast.makeText(this@OverlayService, "Настройки сохранены! ✅", Toast.LENGTH_SHORT).show()
             loadAllDataAsync()
         })
-        box.addView(makeActionBtn("🔍 Проверить связь (Supabase + Z.ai)", "#6C5CE7") { testConnectionsAsync() })
+        box.addView(makeActionBtn("🔍 Проверить связь (Supabase + Z.ai)", "#CB11AB") { testConnectionsAsync() })
         tvTestResult = TextView(this).apply { setPadding(0, 8, 0, 8); textSize = 13f }
         box.addView(tvTestResult)
-        box.addView(makeSmallBtn("📋 Скопировать текст ошибки", "#DFE6E9", "#222222") { copyToClipboard(tvTestResult.text.toString()) })
+        box.addView(makeSmallBtn("📋 Скопировать текст ошибки", "#F1F1F5", "#222222") { copyToClipboard(tvTestResult.text.toString()) })
 
         box.addView(TextView(this).apply { text = "🔌 Авито API (официальная интеграция):"; typeface = Typeface.DEFAULT_BOLD; setPadding(0, 18, 0, 4) })
         etAvitoClientId = addFieldWithPaste("Client ID (с сайта developers.avito.ru):", prefs().getString("avito_client_id", "") ?: "")
         etAvitoClientSecret = addFieldWithPaste("Client Secret:", prefs().getString("avito_client_secret", "") ?: "", true)
-        box.addView(makeActionBtn("🔌 Проверить связь с Авито", "#0984E3") { testAvitoApiAsync() })
+        box.addView(makeActionBtn("🔌 Проверить связь с Авито", "#8D297F") { testAvitoApiAsync() })
         tvAvitoResult = TextView(this).apply { setPadding(0, 6, 0, 8); textSize = 12.5f }
         box.addView(tvAvitoResult)
-        box.addView(makeSmallBtn("📋 Скопировать результат Авито", "#DFE6E9", "#222222") { copyToClipboard(tvAvitoResult.text.toString()) })
+        box.addView(makeSmallBtn("📋 Скопировать результат Авито", "#F1F1F5", "#222222") { copyToClipboard(tvAvitoResult.text.toString()) })
 
         box.addView(TextView(this).apply {
             text = "💬 Переписки теперь живут на вкладке «Чаты»: список чатов, история, черновик ИИ и отправка по кнопке."
-            textSize = 11.5f; setTextColor(Color.parseColor("#0984E3")); setPadding(0, 6, 0, 8)
+            textSize = 11.5f; setTextColor(Color.parseColor("#8D297F")); setPadding(0, 6, 0, 8)
         })
 
-        box.addView(makeActionBtn("📈 Популярность объявлений (30 дней)", "#00CEC9") { loadAvitoPopularityAsync() })
+        box.addView(makeActionBtn("📈 Популярность объявлений (30 дней)", "#BC3D96") { loadAvitoPopularityAsync() })
         tvAvitoStats = TextView(this).apply { setPadding(0, 6, 0, 8); textSize = 12.5f }
         box.addView(tvAvitoStats)
-        box.addView(makeSmallBtn("📋 Скопировать популярность", "#DFE6E9", "#222222") { copyToClipboard(tvAvitoStats.text.toString()) })
+        box.addView(makeSmallBtn("📋 Скопировать популярность", "#F1F1F5", "#222222") { copyToClipboard(tvAvitoStats.text.toString()) })
         return box
     }
 
@@ -1225,14 +1230,14 @@ class OverlayService : Service() {
                 val bId = b.getInt("id")
                 stockListBox.addView(TextView(this@OverlayService).apply {
                     text = "${b.getString("batch_name")} (${b.optInt("price_per_unit", 180)} ₽)"
-                    typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.parseColor("#6C5CE7")); setPadding(0, 12, 0, 4)
+                    typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.parseColor("#CB11AB")); setPadding(0, 12, 0, 4)
                 })
                 for (j in 0 until stockJson.length()) {
                     val item = stockJson.getJSONObject(j)
                     if (item.getInt("batch_id") == bId) {
                         val itemId = item.getInt("id"); val qty = item.getInt("quantity")
                         val row = LinearLayout(this@OverlayService).apply {
-                            orientation = LinearLayout.HORIZONTAL; setBackgroundColor(Color.WHITE); setPadding(14, 10, 14, 10); gravity = Gravity.CENTER_VERTICAL
+                            orientation = LinearLayout.HORIZONTAL; background = roundedBg("#FFFFFF", 12); setPadding(14, 10, 14, 10); gravity = Gravity.CENTER_VERTICAL
                             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(0, 2, 0, 2) }
                         }
                         row.addView(TextView(this@OverlayService).apply {
@@ -1240,13 +1245,13 @@ class OverlayService : Service() {
                             text = if (colorLbl.isNotEmpty()) "${item.getString("gender")} • $colorLbl" else item.getString("gender")
                             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                         })
-                        row.addView(makeSmallBtn("-", "#DFE6E9", "#222222") { if (qty > 0) patchStockItemAsync(itemId, qty - 1) })
+                        row.addView(makeSmallBtn("-", "#F1F1F5", "#222222") { if (qty > 0) patchStockItemAsync(itemId, qty - 1) })
                         row.addView(TextView(this@OverlayService).apply {
                             text = if (qty <= minStock) " $qty шт ⚠️" else " $qty шт "
                             typeface = Typeface.DEFAULT_BOLD
                             if (qty <= minStock) setTextColor(Color.parseColor("#E17055"))
                         })
-                        row.addView(makeSmallBtn("+", "#DFE6E9", "#222222") { patchStockItemAsync(itemId, qty + 1) })
+                        row.addView(makeSmallBtn("+", "#F1F1F5", "#222222") { patchStockItemAsync(itemId, qty + 1) })
                         stockListBox.addView(row)
                     }
                 }
@@ -1257,7 +1262,7 @@ class OverlayService : Service() {
             val inc = incomeLogJson.getJSONObject(k)
             incomeLogBox.addView(TextView(this@OverlayService).apply {
                 text = "${inc.optString("created_at_str")} — Размер ${inc.optString("size_code")}: М +${inc.optInt("qty_boy")} шт, Д +${inc.optInt("qty_girl")} шт"
-                textSize = 12f; setBackgroundColor(Color.WHITE); setPadding(12, 8, 12, 8)
+                textSize = 12f; background = roundedBg("#FFFFFF", 10); setPadding(12, 8, 12, 8)
                 layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(0, 2, 0, 2) }
             })
         }
@@ -1398,9 +1403,9 @@ class OverlayService : Service() {
             waitEditBox.visibility = View.GONE
             ordersListBox.visibility = View.VISIBLE
         }
-        btnSubSold.setBackgroundColor(if (ordersSubTab == "sold") Color.parseColor("#6C5CE7") else Color.WHITE)
+        btnSubSold.background = roundedBg(if (ordersSubTab == "sold") "#CB11AB" else "#FFFFFF", 12, "#E7DFEE")
         btnSubSold.setTextColor(if (ordersSubTab == "sold") Color.WHITE else Color.BLACK)
-        btnSubWait.setBackgroundColor(if (ordersSubTab == "wait") Color.parseColor("#E17055") else Color.WHITE)
+        btnSubWait.background = roundedBg(if (ordersSubTab == "wait") "#E17055" else "#FFFFFF", 12, "#E7DFEE")
         btnSubWait.setTextColor(if (ordersSubTab == "wait") Color.WHITE else Color.BLACK)
         val sbUrl = (prefs().getString("sb_url", "") ?: "").trim().removeSuffix("/")
         val sbKey = (prefs().getString("sb_key", "") ?: "").trim()
@@ -1444,7 +1449,7 @@ class OverlayService : Service() {
             }
             val card = LinearLayout(this@OverlayService).apply {
                 orientation = LinearLayout.VERTICAL
-                setBackgroundColor(if (returned) Color.parseColor("#FFEAA7") else Color.WHITE)
+                background = roundedBg(if (returned) "#FFEAA7" else "#FFFFFF", 14)
                 setPadding(14, 12, 14, 12)
                 layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(0, 0, 0, 10) }
             }
@@ -1455,7 +1460,7 @@ class OverlayService : Service() {
             })
             topRow.addView(TextView(this@OverlayService).apply {
                 text = "Размер ${o.optString("size_code", "L")}"; textSize = 11.5f; typeface = Typeface.DEFAULT_BOLD
-                setBackgroundColor(Color.parseColor("#DFE6E9")); setPadding(10, 2, 10, 2)
+                background = roundedBg("#F1F1F5", 8); setPadding(10, 2, 10, 2)
             })
             card.addView(topRow)
             card.addView(TextView(this@OverlayService).apply {
@@ -1511,7 +1516,7 @@ class OverlayService : Service() {
             if (days >= 3) staleCount++
             val card = LinearLayout(this@OverlayService).apply {
                 orientation = LinearLayout.VERTICAL
-                setBackgroundColor(if (days >= 3) Color.parseColor("#FFF8E1") else Color.WHITE)
+                background = roundedBg(if (days >= 3) "#FFF8E1" else "#FFFFFF", 14)
                 setPadding(14, 12, 14, 12)
                 layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(0, 0, 0, 10) }
             }
@@ -1522,11 +1527,11 @@ class OverlayService : Service() {
             })
             topRow.addView(TextView(this@OverlayService).apply {
                 text = "Размер $sz"; textSize = 11.5f; typeface = Typeface.DEFAULT_BOLD
-                setBackgroundColor(Color.parseColor("#FFEAA7")); setPadding(10, 2, 10, 2)
+                background = roundedBg("#FFEAA7", 8); setPadding(10, 2, 10, 2)
             })
             if (days >= 3) topRow.addView(TextView(this@OverlayService).apply {
                 text = "⏰ $days дн."; textSize = 11.5f; typeface = Typeface.DEFAULT_BOLD
-                setBackgroundColor(Color.parseColor("#FDCB6E")); setPadding(10, 2, 10, 2)
+                background = roundedBg("#FDCB6E", 8); setPadding(10, 2, 10, 2)
                 layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(6, 0, 0, 0) }
             })
             card.addView(topRow)
@@ -1537,12 +1542,12 @@ class OverlayService : Service() {
                 text = "«$msg»"; textSize = 12f; setTextColor(Color.DKGRAY); setPadding(0, 2, 0, 6)
             })
             val btnRow = LinearLayout(this@OverlayService).apply { orientation = LinearLayout.HORIZONTAL }
-            btnRow.addView(makeSmallBtn("🔍 Поиск", "#DFE6E9", "#222222") {
+            btnRow.addView(makeSmallBtn("🔍 Поиск", "#F1F1F5", "#222222") {
                 val hint = if (msg.length > 8) msg.take(35) else name
                 copyToClipboard(hint)
                 Toast.makeText(this@OverlayService, "Скопировано для поиска: $hint", Toast.LENGTH_LONG).show()
             })
-            btnRow.addView(makeSmallBtn("📣 О привозе", "#6C5CE7", "#FFFFFF") {
+            btnRow.addView(makeSmallBtn("📣 О привозе", "#CB11AB", "#FFFFFF") {
                 val tot = (b + g) * 180
                 copyToClipboard("$name, здравствуйте! Вы интересовались трусиками (размер $sz). Приехала свежая партия, отложила для вас (М: $b шт, Д: $g шт = $tot ₽). Подскажите, актуально ещё, делать персональное объявление? 😊")
             })
@@ -1550,7 +1555,7 @@ class OverlayService : Service() {
             card.addView(btnRow)
             val waitIdNum = w.getInt("id")
             val manageRow = LinearLayout(this@OverlayService).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, 4, 0, 0) }
-            manageRow.addView(makeSmallBtn("✏️ Изменить", "#0984E3", "#FFFFFF") { showWaitlistEditForm(w) })
+            manageRow.addView(makeSmallBtn("✏️ Изменить", "#8D297F", "#FFFFFF") { showWaitlistEditForm(w) })
             val delBtn = makeSmallBtn("🗑 Удалить", "#D63031", "#FFFFFF") { }
             delBtn.setOnClickListener {
                 if (pendingDeleteWaitId == waitIdNum) {
@@ -2103,9 +2108,19 @@ class OverlayService : Service() {
         }.start()
     }
 
+    private fun px(dpVal: Int): Int = (dpVal * resources.displayMetrics.density).toInt()
+
+    private fun roundedBg(hex: String, radiusDp: Int = 12, strokeHex: String? = null): GradientDrawable {
+        return GradientDrawable().apply {
+            setColor(Color.parseColor(hex))
+            cornerRadius = px(radiusDp).toFloat()
+            if (strokeHex != null) setStroke(px(1), Color.parseColor(strokeHex))
+        }
+    }
+
     private fun makeInput(hintText: String, initVal: String, isPass: Boolean = false): EditText {
         return EditText(this).apply {
-            hint = hintText; setText(initVal); setBackgroundColor(Color.WHITE); setPadding(14, 12, 14, 12); textSize = 13f
+            hint = hintText; setText(initVal); background = roundedBg("#FFFFFF", 12, "#E7DFEE"); setPadding(14, 12, 14, 12); textSize = 13f
             if (isPass) inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(0, 4, 0, 8) }
         }
@@ -2113,7 +2128,7 @@ class OverlayService : Service() {
 
     private fun makeMultilineInput(hintText: String, lines: Int): EditText {
         return EditText(this).apply {
-            hint = hintText; minLines = lines; gravity = Gravity.TOP or Gravity.START; setBackgroundColor(Color.WHITE); setPadding(14, 12, 14, 12); textSize = 13f
+            hint = hintText; minLines = lines; gravity = Gravity.TOP or Gravity.START; background = roundedBg("#FFFFFF", 12, "#E7DFEE"); setPadding(14, 12, 14, 12); textSize = 13f
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(0, 4, 0, 8) }
         }
     }
@@ -2121,7 +2136,7 @@ class OverlayService : Service() {
     private fun makeActionBtn(label: String, bgHex: String, onClick: () -> Unit): TextView {
         return TextView(this).apply {
             text = label; setTextColor(Color.WHITE); typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER
-            setBackgroundColor(Color.parseColor(bgHex)); setPadding(16, 18, 16, 18)
+            background = roundedBg(bgHex, 14); setPadding(16, 18, 16, 18)
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(0, 4, 0, 8) }
             setOnClickListener { onClick() }
         }
@@ -2130,7 +2145,7 @@ class OverlayService : Service() {
     private fun makeSmallBtn(label: String, bgHex: String, fgHex: String, onClick: () -> Unit): TextView {
         return TextView(this).apply {
             text = label; setTextColor(Color.parseColor(fgHex)); typeface = Typeface.DEFAULT_BOLD; textSize = 12f
-            setBackgroundColor(Color.parseColor(bgHex)); setPadding(14, 10, 14, 10)
+            background = roundedBg(bgHex, 10); setPadding(14, 10, 14, 10)
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(4, 0, 4, 0) }
             setOnClickListener { onClick() }
         }
@@ -2144,7 +2159,7 @@ class OverlayService : Service() {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         })
         val et = makeInput("", initVal, isPass)
-        row.addView(makeSmallBtn("📋 Вставить", "#DFE6E9", "#222222") {
+        row.addView(makeSmallBtn("📋 Вставить", "#F1F1F5", "#222222") {
             val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             val clip = cm.primaryClip?.getItemAt(0)?.text?.toString() ?: ""
             if (clip.isNotEmpty()) et.setText(clip.trim())
@@ -2186,7 +2201,7 @@ class OverlayService : Service() {
 
             val badge = etPhotoBadge.text.toString().trim()
             if (badge.isNotEmpty()) {
-                val bgPaint = Paint().apply { color = Color.argb(225, 108, 92, 231) }
+                val bgPaint = Paint().apply { color = Color.argb(225, 203, 17, 171) }
                 val txtPaint = Paint().apply {
                     color = Color.WHITE
                     textSize = (result.width * 0.045f).coerceAtLeast(32f)
