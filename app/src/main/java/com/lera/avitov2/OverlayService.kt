@@ -70,7 +70,7 @@ class OverlayService : Service() {
     private var isOpen = false
     private val mainHandler = Handler(Looper.getMainLooper())
     private val sections = mutableMapOf<String, LinearLayout>()
-    private val sectionKeys = listOf("chat", "lot", "orders", "stock", "photo", "settings")
+    private val sectionKeys = listOf("chat", "avchats", "lot", "orders", "stock", "photo", "settings")
     private val tabBtns = mutableListOf<Button>()
 
     // ══════════ Данные Supabase ══════════
@@ -84,6 +84,19 @@ class OverlayService : Service() {
     // ══════════ Вкладка ИИ ══════════
     private lateinit var etChatInput: EditText
     private lateinit var etAiOutput: EditText
+
+    // ══════════ Вкладка Живые чаты ══════════
+    private lateinit var panelScroll: ScrollView
+    private lateinit var tvAvChatsStatus: TextView
+    private lateinit var listAvChats: LinearLayout
+    private lateinit var boxAvConv: LinearLayout
+    private lateinit var tvAvConvTitle: TextView
+    private lateinit var boxAvMsgs: LinearLayout
+    private lateinit var etAvDraft: EditText
+    private lateinit var tvAvSendStatus: TextView
+    private var avCurrentChatId: String? = null
+    private var avCurrentChatTitle = ""
+    private var avLastTranscript = ""
 
     // ══════════ Вкладка Лот ══════════
     private var selectedSize = "L"
@@ -234,7 +247,7 @@ class OverlayService : Service() {
             gravity = Gravity.CENTER_VERTICAL
         }
         topBar.addView(TextView(this).apply {
-            text = "Авито Помощник v3.2"
+            text = "Авито Помощник v3.3"
             setTextColor(Color.WHITE)
             textSize = 16f
             setTypeface(null, Typeface.BOLD)
@@ -253,11 +266,11 @@ class OverlayService : Service() {
             setBackgroundColor(Color.WHITE)
             setPadding(8, 8, 8, 8)
         }
-        val tabNames = listOf("🤖 ИИ", "📦 Лот", "💰 Заказы", "📊 Склад", "🖼 Фото", "⚙️")
+        val tabNames = listOf("🤖 ИИ", "💬 Чаты", "📦 Лот", "💰 Заказы", "📊 Склад", "🖼 Фото", "⚙️")
         tabNames.forEachIndexed { idx, name ->
             val b = Button(this).apply {
                 text = name
-                textSize = 11f
+                textSize = 10f
                 setPadding(4, 12, 4, 12)
                 setTextColor(Color.parseColor("#2D3436"))
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
@@ -274,6 +287,7 @@ class OverlayService : Service() {
         }
         val contentHolder = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         sections["chat"] = buildChatSection()
+        sections["avchats"] = buildAvChatsSection()
         sections["lot"] = buildLotSection()
         sections["orders"] = buildOrdersSection()
         sections["stock"] = buildStockSection()
@@ -281,6 +295,7 @@ class OverlayService : Service() {
         sections["settings"] = buildSettingsSection()
         for (key in sectionKeys) contentHolder.addView(sections.getValue(key))
         scroll.addView(contentHolder)
+        panelScroll = scroll
         panel.addView(scroll)
         showSection(0)
     }
@@ -294,6 +309,7 @@ class OverlayService : Service() {
         when (sectionKeys[index]) {
             "stock" -> loadAllDataAsync()
             "orders" -> loadOrdersAndWaitlistAsync()
+            "avchats" -> loadAvitoChatsAsync()
         }
     }
 
@@ -334,6 +350,445 @@ class OverlayService : Service() {
         box.addView(makeActionBtn("📥 Вставить ответ в чат Авито", "#E17055") { insertReplyIntoAvitoChat() })
         box.addView(makeActionBtn("⏳ Записать клиентку в ожидание (из чата)", "#E17055") { addClientToWaitlistFromChat() })
         return box
+    }
+
+    // ══════════ 💬 Живые чаты Авито ══════════
+
+    private fun buildAvChatsSection(): LinearLayout {
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val topRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        topRow.addView(TextView(this).apply {
+            text = "💬 Живые чаты Авито:"; typeface = Typeface.DEFAULT_BOLD
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        topRow.addView(makeSmallBtn("🔄 Обновить", "#DFE6E9", "#222222") { loadAvitoChatsAsync() })
+        box.addView(topRow)
+        tvAvChatsStatus = TextView(this).apply {
+            text = "Нажми 🔄 Обновить — подтяну переписки прямо из Авито."; textSize = 12f; setTextColor(Color.DKGRAY); setPadding(0, 6, 0, 8)
+        }
+        box.addView(tvAvChatsStatus)
+        listAvChats = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        box.addView(listAvChats)
+
+        boxAvConv = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
+        val convTop = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, 8, 0, 4) }
+        convTop.addView(makeSmallBtn("↩ К списку", "#0984E3", "#FFFFFF") {
+            boxAvConv.visibility = View.GONE
+            listAvChats.visibility = View.VISIBLE
+        })
+        tvAvConvTitle = TextView(this).apply {
+            typeface = Typeface.DEFAULT_BOLD; textSize = 13f; setPadding(10, 0, 0, 0)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        convTop.addView(tvAvConvTitle)
+        boxAvConv.addView(convTop)
+        boxAvMsgs = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, 6, 0, 6) }
+        boxAvConv.addView(boxAvMsgs)
+        boxAvConv.addView(makeActionBtn("✨ Черновик ИИ по этой переписке", "#6C5CE7") { genAvChatDraftAsync() })
+        etAvDraft = makeMultilineInput("Черновик ответа — можно отредактировать...", 4)
+        boxAvConv.addView(etAvDraft)
+        val sendRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        sendRow.addView(makeSmallBtn("📤 Отправить", "#00B894", "#FFFFFF") { sendAvChatMessageAsync() })
+        sendRow.addView(makeSmallBtn("📋 Скопировать", "#DFE6E9", "#222222") { copyToClipboard(etAvDraft.text.toString()) })
+        sendRow.addView(makeSmallBtn("👁 Прочитано", "#B2BEC3", "#FFFFFF") { markAvChatReadAsync() })
+        boxAvConv.addView(sendRow)
+        boxAvConv.addView(TextView(this).apply {
+            text = "«Отправить» — настоящее сообщение от твоего аккаунта. Без этой кнопки ничего не уходит."
+            textSize = 10.5f; setTextColor(Color.GRAY); setPadding(0, 6, 0, 2)
+        })
+        tvAvSendStatus = TextView(this).apply {
+            textSize = 12.5f; typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.parseColor("#0984E3")); setPadding(0, 2, 0, 8)
+        }
+        boxAvConv.addView(tvAvSendStatus)
+        box.addView(boxAvConv)
+        return box
+    }
+
+    private fun loadAvitoChatsAsync() {
+        val clientId = prefs().getString("avito_client_id", "") ?: ""
+        if (clientId.isEmpty()) {
+            tvAvChatsStatus.text = "Сначала введи ключи Авито в ⚙️ и нажми «Проверить связь с Авито»."
+            return
+        }
+        boxAvConv.visibility = View.GONE
+        listAvChats.visibility = View.VISIBLE
+        listAvChats.removeAllViews()
+        tvAvChatsStatus.text = "Загружаю чаты... ⏳"
+        Thread {
+            try {
+                val (tc, tRes) = fetchAvitoToken()
+                if (tc != 200) {
+                    mainHandler.post { tvAvChatsStatus.text = "Ключи не приняты (HTTP $tc). Открой ⚙️ → «Проверить связь с Авито»." }
+                    return@Thread
+                }
+                val token = tRes
+                val userId = getAvitoUserIdSync(token)
+                if (userId == null) {
+                    mainHandler.post { tvAvChatsStatus.text = "Не удалось определить профиль — нажми «Проверить связь с Авито» в ⚙️." }
+                    return@Thread
+                }
+                val chatsUrl = "https://api.avito.ru/messenger/v2/accounts/$userId/chats"
+                var cc = -1; var cRes = ""
+                val (c1, r1) = avitoHttp("$chatsUrl?limit=50&offset=0&chat_types=u2i,u2u", "GET", token)
+                cc = c1; cRes = r1
+                if (cc !in 200..299) {
+                    val (c2, r2) = avitoHttp(chatsUrl, "GET", token)
+                    if (c2 in 200..299) { cc = c2; cRes = r2 }
+                }
+                if (cc !in 200..299) {
+                    val hint = if (cc == 403) " (нет доступа на тарифе)" else ""
+                    mainHandler.post { tvAvChatsStatus.text = "Чаты: HTTP $cc$hint" }
+                    return@Thread
+                }
+                val chats = JSONObject(cRes).optJSONArray("chats") ?: JSONArray()
+                mainHandler.post { renderAvChatsList(chats) }
+            } catch (e: Exception) {
+                mainHandler.post { tvAvChatsStatus.text = "Ошибка сети: ${e.message}" }
+            }
+        }.start()
+    }
+
+    private fun renderAvChatsList(chats: JSONArray) {
+        listAvChats.removeAllViews()
+        boxAvConv.visibility = View.GONE
+        listAvChats.visibility = View.VISIBLE
+        if (chats.length() == 0) {
+            tvAvChatsStatus.text = "Чатов пока нет — как только клиентка напишет, чат появится здесь."
+            return
+        }
+        tvAvChatsStatus.text = "Последние ${chats.length()} чатов — нажми на чат, чтобы открыть переписку:"
+        for (i in 0 until chats.length()) {
+            val c = chats.getJSONObject(i)
+            val chatId = c.optString("id", "")
+            if (chatId.isEmpty()) continue
+            val ctx = c.optJSONObject("context")
+            val ctxVal = ctx?.optJSONObject("value")
+            var title = ""
+            if (ctxVal != null) title = ctxVal.optString("title", "")
+            if (title.isEmpty() && ctxVal != null) title = ctxVal.optString("name", "")
+            var clientName = ""
+            val users = c.optJSONArray("users")
+            if (users != null && users.length() > 0) clientName = users.getJSONObject(0).optString("name", "")
+            val displayTitle = if (title.isNotEmpty()) title else if (clientName.isNotEmpty()) clientName else "Чат"
+            val lm = c.optJSONObject("last_message")
+            val lmDir = lm?.optString("direction", "") ?: ""
+            val lmType = lm?.optString("type", "") ?: ""
+            val lmTime = avFmtTime(lm?.optLong("created", 0) ?: 0)
+            val lmText = avMsgContentText(if (lm != null) lm.optJSONObject("content") else null, lmType)
+            val unread = c.optJSONObject("counters")?.optInt("unread", 0) ?: 0
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setBackgroundColor(Color.WHITE)
+                setPadding(14, 10, 14, 10)
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(0, 0, 0, 8) }
+                setOnClickListener { openAvChatAsync(chatId, displayTitle) }
+            }
+            val topRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            topRow.addView(TextView(this).apply {
+                text = displayTitle; typeface = Typeface.DEFAULT_BOLD; textSize = 13f
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            })
+            if (unread > 0) topRow.addView(TextView(this).apply {
+                text = "🔴 $unread"; typeface = Typeface.DEFAULT_BOLD; textSize = 11f
+                setBackgroundColor(Color.parseColor("#FF7675")); setTextColor(Color.WHITE); setPadding(8, 2, 8, 2)
+            })
+            card.addView(topRow)
+            card.addView(TextView(this).apply {
+                text = (if (lmDir == "out") "🛍 Вы: " else "🙋 Клиентка: ") + lmText.take(70) + "  •  " + lmTime
+                textSize = 12f; setTextColor(Color.DKGRAY); setPadding(0, 3, 0, 0)
+            })
+            listAvChats.addView(card)
+        }
+    }
+
+    private fun openAvChatAsync(chatId: String, title: String, keepStatus: Boolean = false) {
+        avCurrentChatId = chatId
+        avCurrentChatTitle = title
+        tvAvConvTitle.text = title
+        if (!keepStatus) tvAvSendStatus.text = ""
+        boxAvConv.visibility = View.VISIBLE
+        listAvChats.visibility = View.GONE
+        boxAvMsgs.removeAllViews()
+        boxAvMsgs.addView(TextView(this).apply { text = "Загружаю сообщения... ⏳"; setPadding(0, 6, 0, 6) })
+        if (!keepStatus) mainHandler.post { try { panelScroll.scrollTo(0, 0) } catch (_: Exception) {} }
+        Thread {
+            try {
+                val (tc, tRes) = fetchAvitoToken()
+                if (tc != 200) {
+                    mainHandler.post { tvAvSendStatus.text = "Ключи не приняты (HTTP $tc)" }
+                    return@Thread
+                }
+                val token = tRes
+                val userId = getAvitoUserIdSync(token)
+                if (userId == null) {
+                    mainHandler.post { tvAvSendStatus.text = "Нет ID профиля — нажми «Проверить связь с Авито» в ⚙️" }
+                    return@Thread
+                }
+                val msgsUrl = "https://api.avito.ru/messenger/v3/accounts/$userId/chats/$chatId/messages/"
+                var mc = -1; var mRes = ""
+                val (m1, mr1) = avitoHttp("$msgsUrl?limit=50", "GET", token)
+                mc = m1; mRes = mr1
+                if (mc !in 200..299) {
+                    val (m2, mr2) = avitoHttp(msgsUrl, "GET", token)
+                    if (m2 in 200..299) { mc = m2; mRes = mr2 }
+                }
+                if (mc !in 200..299) {
+                    mainHandler.post { tvAvSendStatus.text = "Не удалось открыть чат: HTTP $mc" }
+                    return@Thread
+                }
+                val msgs = try { JSONArray(mRes) } catch (_: Exception) { JSONObject(mRes).optJSONArray("messages") ?: JSONArray() }
+                val list = mutableListOf<JSONObject>()
+                for (i in 0 until msgs.length()) list.add(msgs.getJSONObject(i))
+                list.sortBy { it.optLong("created", 0) }
+                val sorted = JSONArray()
+                for (m in list) sorted.put(m)
+                mainHandler.post { renderAvMessages(sorted) }
+            } catch (e: Exception) {
+                mainHandler.post { tvAvSendStatus.text = "Ошибка сети: ${e.message}" }
+            }
+        }.start()
+    }
+
+    private fun renderAvMessages(msgs: JSONArray) {
+        boxAvMsgs.removeAllViews()
+        if (msgs.length() == 0) {
+            boxAvMsgs.addView(TextView(this).apply { text = "Сообщений пока нет"; setPadding(0, 6, 0, 6) })
+            avLastTranscript = ""
+            return
+        }
+        val lines = mutableListOf<String>()
+        var cnt = 0
+        for (i in msgs.length() - 1 downTo 0) {
+            val m = msgs.getJSONObject(i)
+            val t = m.optString("type", "text")
+            if (t == "system") continue
+            val who = if (m.optString("direction", "in") == "out") "Лера" else "Клиентка"
+            lines.add("$who: ${avMsgContentText(m.optJSONObject("content"), t)}")
+            cnt++
+            if (cnt >= 14) break
+        }
+        avLastTranscript = lines.reversed().joinToString("\n").take(2500)
+        for (i in 0 until msgs.length()) {
+            val m = msgs.getJSONObject(i)
+            val dir = m.optString("direction", "in")
+            val type = m.optString("type", "text")
+            val text = avMsgContentText(m.optJSONObject("content"), type)
+            val time = avFmtTime(m.optLong("created", 0))
+            if (type == "system") {
+                boxAvMsgs.addView(TextView(this).apply {
+                    text = "⚙️ $time — $text"
+                    textSize = 11f; gravity = Gravity.CENTER; setTextColor(Color.GRAY); setPadding(0, 4, 0, 4)
+                })
+                continue
+            }
+            val isMine = dir == "out"
+            boxAvMsgs.addView(TextView(this).apply {
+                text = (if (isMine) "🛍 " else "🙋 ") + time + "\n" + text
+                textSize = 13f
+                setPadding(14, 10, 14, 10)
+                setBackgroundColor(if (isMine) Color.parseColor("#D1F2EB") else Color.WHITE)
+                setTextIsSelectable(true)
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(0, 2, 0, 2) }
+            })
+        }
+        mainHandler.post { try { panelScroll.scrollTo(0, panelScroll.getChildAt(0)?.height ?: 0) } catch (_: Exception) {} }
+    }
+
+    private fun genAvChatDraftAsync() {
+        if (avCurrentChatId == null) { tvAvSendStatus.text = "Сначала открой чат из списка."; return }
+        val transcript = avLastTranscript
+        if (transcript.isEmpty()) { tvAvSendStatus.text = "Нет переписки — открой чат из списка."; return }
+        val zaiKey = (prefs().getString("zai_key", "") ?: "").trim()
+        val primaryModel = spZaiModel.selectedItem?.toString() ?: "glm-4.7-flash"
+        if (zaiKey.isEmpty()) { tvAvSendStatus.text = "Укажи ключ Z.ai в ⚙️."; return }
+        tvAvSendStatus.text = "ИИ думает ($primaryModel)... ⏳"
+        Thread {
+            val models = listOf(primaryModel, "glm-4.7-flash", "glm-4.5-flash", "glm-4.5-air").distinct()
+            val sysPrompt = "Ты — заботливая мама в декрете Лера из г. Стерлитамак, продаёшь новые многоразовые трусики для приучения к горшку на Авито (180 руб/шт). ${buildStockInfoLine()} Характеристики товара: ${settingsObj.optString("material_info")}. Условия доставки: ${settingsObj.optString("delivery_info")}. Не упоминай Озон, ВБ, Ватсап, Телеграм. При заказе напиши: итого Н шт × 180 = СУММА ₽. Делать объявление для оформления?\n\nНиже переписка из чата Авито (Клиентка — покупательница, Лера — ты). Напиши СЛЕДУЮЩИЙ ответ Леры: тепло, вежливо, 1–4 предложения, по делу, отвечай на последний вопрос клиентки. Выведи только текст ответа, без кавычек и пояснений."
+            val userContent = "Переписка:\n$transcript"
+            var reply = ""; var lastErr = ""
+            for (m in models) {
+                try {
+                    val ep = "https://api" + ".z.ai/api/paas/v4/chat/completions"
+                    val body = JSONObject()
+                        .put("model", m)
+                        .put("thinking", JSONObject().put("type", "disabled"))
+                        .put("max_tokens", 400)
+                        .put("messages", JSONArray()
+                            .put(JSONObject().put("role", "system").put("content", sysPrompt))
+                            .put(JSONObject().put("role", "user").put("content", userContent)))
+                    val conn = (URL(ep).openConnection() as HttpURLConnection).apply {
+                        requestMethod = "POST"
+                        setRequestProperty("Authorization", "Bearer $zaiKey")
+                        setRequestProperty("Content-Type", "application/json")
+                        connectTimeout = 12000
+                        readTimeout = 15000
+                        doOutput = true
+                    }
+                    conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+                    val code = conn.responseCode
+                    if (code in 200..299) {
+                        reply = JSONObject(conn.inputStream.bufferedReader().readText())
+                            .getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content")
+                        if (reply.isNotEmpty()) break
+                    } else {
+                        lastErr = "$code " + (conn.errorStream?.bufferedReader()?.readText() ?: "")
+                    }
+                } catch (e: Exception) {
+                    lastErr = e.message ?: "timeout"
+                }
+            }
+            try {
+                for (k in 0 until stopWordsJson.length()) {
+                    val sw = stopWordsJson.getJSONObject(k)
+                    reply = reply.replace(sw.getString("bad_word"), sw.optString("safe_replacement", "***"), true)
+                }
+            } catch (_: Exception) {}
+            mainHandler.post {
+                if (reply.isNotEmpty()) {
+                    etAvDraft.setText(reply.trim())
+                    tvAvSendStatus.text = "Черновик готов — проверь и жми 📤"
+                } else {
+                    tvAvSendStatus.text = "Не получилось: ${translateError(lastErr)}"
+                }
+            }
+        }.start()
+    }
+
+    private fun sendAvChatMessageAsync() {
+        val chatId = avCurrentChatId
+        if (chatId == null) { tvAvSendStatus.text = "Сначала открой чат из списка."; return }
+        val text = etAvDraft.text.toString().trim()
+        if (text.isEmpty()) { tvAvSendStatus.text = "Черновик пуст — нажми ✨ или напиши ответ сама."; return }
+        val sendText = if (text.length > 1000) text.take(1000) else text
+        tvAvSendStatus.text = "Отправляю... ⏳"
+        Thread {
+            try {
+                val (tc, tRes) = fetchAvitoToken()
+                if (tc != 200) {
+                    mainHandler.post { tvAvSendStatus.text = "Ключи не приняты (HTTP $tc)" }
+                    return@Thread
+                }
+                val token = tRes
+                val userId = getAvitoUserIdSync(token)
+                if (userId == null) {
+                    mainHandler.post { tvAvSendStatus.text = "Нет ID профиля — нажми «Проверить связь с Авито» в ⚙️" }
+                    return@Thread
+                }
+                val sendUrl = "https://api.avito.ru/messenger/v1/accounts/$userId/chats/$chatId/messages"
+                var sc = -1
+                val b1 = JSONObject().put("message", JSONObject().put("text", sendText)).put("type", "text")
+                val (s1, _) = avitoHttp(sendUrl, "POST", token, b1.toString())
+                sc = s1
+                if (sc !in 200..299) {
+                    val b2 = JSONObject().put("message", JSONObject().put("text", sendText).put("type", "text"))
+                    val (s2, _) = avitoHttp(sendUrl, "POST", token, b2.toString())
+                    sc = s2
+                }
+                if (sc in 200..299) {
+                    mainHandler.post {
+                        etAvDraft.setText("")
+                        tvAvSendStatus.text = "✅ Отправлено! Клиентка увидит сообщение в Авито."
+                        Toast.makeText(this@OverlayService, "Сообщение отправлено ✅", Toast.LENGTH_SHORT).show()
+                        openAvChatAsync(chatId, avCurrentChatTitle, keepStatus = true)
+                    }
+                } else {
+                    val hint = when (sc) {
+                        403 -> " (нет доступа на тарифе)"
+                        404 -> " (чат не найден)"
+                        400 -> " (сервер не принял текст)"
+                        else -> ""
+                    }
+                    mainHandler.post { tvAvSendStatus.text = "Не отправилось: HTTP $sc$hint" }
+                }
+            } catch (e: Exception) {
+                mainHandler.post { tvAvSendStatus.text = "Ошибка сети: ${e.message}" }
+            }
+        }.start()
+    }
+
+    private fun markAvChatReadAsync() {
+        val chatId = avCurrentChatId
+        if (chatId == null) { tvAvSendStatus.text = "Сначала открой чат из списка."; return }
+        tvAvSendStatus.text = "Отмечаю прочитанным... ⏳"
+        Thread {
+            try {
+                val (tc, tRes) = fetchAvitoToken()
+                if (tc != 200) {
+                    mainHandler.post { tvAvSendStatus.text = "Ключи не приняты (HTTP $tc)" }
+                    return@Thread
+                }
+                val token = tRes
+                val userId = getAvitoUserIdSync(token)
+                if (userId == null) {
+                    mainHandler.post { tvAvSendStatus.text = "Нет ID профиля — нажми «Проверить связь с Авито» в ⚙️" }
+                    return@Thread
+                }
+                val (rc, _) = avitoHttp("https://api.avito.ru/messenger/v1/accounts/$userId/chats/$chatId/read", "POST", token, "{}")
+                mainHandler.post {
+                    tvAvSendStatus.text = if (rc in 200..299) "👁 Чат отмечен прочитанным" else "Не получилось: HTTP $rc"
+                }
+            } catch (e: Exception) {
+                mainHandler.post { tvAvSendStatus.text = "Ошибка сети: ${e.message}" }
+            }
+        }.start()
+    }
+
+    private fun getAvitoUserIdSync(token: String): String? {
+        val saved = prefs().getString("avito_user_id", "") ?: ""
+        if (saved.isNotEmpty()) return saved
+        return try {
+            val (pc, pRes) = avitoHttp("https://api.avito.ru/core/v1/accounts/self", "GET", token)
+            if (pc in 200..299) {
+                val id = JSONObject(pRes).optLong("id", -1)
+                if (id > 0) {
+                    prefs().edit().putString("avito_user_id", id.toString()).apply()
+                    id.toString()
+                } else null
+            } else null
+        } catch (_: Exception) { null }
+    }
+
+    private fun buildStockInfoLine(): String {
+        var any = false
+        val sb = StringBuilder()
+        for (i in 0 until batchesJson.length()) {
+            val b = batchesJson.getJSONObject(i)
+            val avail = mutableListOf<String>()
+            for (j in 0 until stockJson.length()) {
+                val s = stockJson.getJSONObject(j)
+                if (s.getInt("batch_id") == b.getInt("id") && s.getInt("quantity") > 0) {
+                    avail.add("${s.getString("gender")}: ${s.getInt("quantity")} шт")
+                }
+            }
+            if (avail.isNotEmpty()) {
+                sb.append("${b.getString("batch_name")} (${b.optInt("price_per_unit", 180)} ₽/шт) — ${avail.joinToString(", ")}. ")
+                any = true
+            }
+        }
+        return if (any) "Доступно на складе: $sb" else "Склад: цена 180 ₽/шт (данные склада ещё не загрузились)."
+    }
+
+    private fun avMsgContentText(content: JSONObject?, type: String): String {
+        if (content != null) {
+            val t = content.optString("text", "")
+            if (t.isNotEmpty()) return t
+        }
+        return when (type) {
+            "image" -> "[фото]"
+            "voice" -> "[голосовое]"
+            "item" -> "[объявление]"
+            "link" -> "[ссылка]"
+            "location" -> "[геолокация]"
+            "call" -> "[звонок]"
+            "system" -> "[системное сообщение]"
+            else -> "[сообщение]"
+        }
+    }
+
+    private fun avFmtTime(unix: Long): String {
+        if (unix <= 0) return ""
+        return SimpleDateFormat("dd.MM HH:mm", Locale.getDefault()).format(Date(unix * 1000))
     }
 
     private fun buildLotSection(): LinearLayout {
@@ -671,6 +1126,11 @@ class OverlayService : Service() {
         tvAvitoResult = TextView(this).apply { setPadding(0, 6, 0, 8); textSize = 12.5f }
         box.addView(tvAvitoResult)
         box.addView(makeSmallBtn("📋 Скопировать результат Авито", "#DFE6E9", "#222222") { copyToClipboard(tvAvitoResult.text.toString()) })
+
+        box.addView(TextView(this).apply {
+            text = "💬 Переписки теперь живут на вкладке «Чаты»: список чатов, история, черновик ИИ и отправка по кнопке."
+            textSize = 11.5f; setTextColor(Color.parseColor("#0984E3")); setPadding(0, 6, 0, 8)
+        })
 
         box.addView(makeActionBtn("📈 Популярность объявлений (30 дней)", "#00CEC9") { loadAvitoPopularityAsync() })
         tvAvitoStats = TextView(this).apply { setPadding(0, 6, 0, 8); textSize = 12.5f }
@@ -1453,7 +1913,7 @@ class OverlayService : Service() {
             tvAvitoResult.text = "Сначала вставьте Client ID и Client Secret (developers.avito.ru → «Мои приложения») и нажмите «Проверить связь с Авито»."
             return
         }
-        prefs().edit().putString("avito_client_id", clientId).putString("avito_client_secret", clientSecret).apply()
+        prefs().edit().putString("avito_client_id", clientId).putString("avito_client_secret", clientSecret).remove("avito_user_id").apply()
         tvAvitoResult.text = "Проверяю связь с Авито... ⏳"
         Thread {
             val sb = StringBuilder()
@@ -1470,6 +1930,7 @@ class OverlayService : Service() {
                         if (pc in 200..299) {
                             val pj = JSONObject(pRes)
                             userId = pj.optLong("id", -1)
+                            if (userId > 0) prefs().edit().putString("avito_user_id", userId.toString()).apply()
                             sb.append("✅ Профиль: ${pj.optString("name", "?")} (ID $userId)\n")
                         } else sb.append("— Профиль: HTTP $pc\n")
                     } catch (e: Exception) { sb.append("— Профиль: ${e.message}\n") }
@@ -1525,7 +1986,7 @@ class OverlayService : Service() {
                                     val title = c0.optJSONObject("context")?.optJSONObject("value")?.optString("title", "") ?: ""
                                     if (title.isNotEmpty()) chatInfo = " (например: «${title.take(40)}»)"
                                 }
-                                sb.append("✅ Чаты: ДОСТУПНЫ (видно ${chats.length()}$chatInfo) — можно строить новый чат-режим!\n")
+                                sb.append("✅ Чаты: ДОСТУПНЫ (видно ${chats.length()}$chatInfo) — вкладка «Чаты» готова к работе!\n")
                             } else {
                                 val hint = when (mc) {
                                     403 -> " (закрыто на вашем тарифе — в «Товарах» мессенджер только на «Максимальном»)"
