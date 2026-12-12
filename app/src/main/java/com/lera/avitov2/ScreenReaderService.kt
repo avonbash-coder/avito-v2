@@ -1,6 +1,7 @@
 package com.lera.avitov2
 
 import android.accessibilityservice.AccessibilityService
+import android.os.Bundle
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 
@@ -32,6 +33,39 @@ class ScreenReaderService : AccessibilityService() {
                 }
             }
             return collectedMessages.joinToString("\n")
+        }
+
+        fun insertTextIntoAvitoChat(text: String): Boolean {
+            val service = instance ?: return false
+            val roots = mutableListOf<AccessibilityNodeInfo>()
+            val windows = service.windows
+            if (!windows.isNullOrEmpty()) {
+                for (w in windows) {
+                    val root = w.root ?: continue
+                    if (root.packageName?.toString() == "com.avito.android") roots.add(root)
+                }
+            }
+            if (roots.isEmpty()) service.rootInActiveWindow?.let {
+                if (it.packageName?.toString() == "com.avito.android") roots.add(it)
+            }
+            if (roots.isEmpty()) return false
+            val candidates = mutableListOf<AccessibilityNodeInfo>()
+            for (root in roots) collectEditableNodes(root, candidates)
+            if (candidates.isEmpty()) return false
+            val target = candidates.firstOrNull { n ->
+                val id = n.viewIdResourceName ?: ""
+                listOf("input", "message", "comment", "reply", "chat").any { id.contains(it, true) }
+            } ?: candidates.last()
+            target.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+            val args = Bundle()
+            args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+            return target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        }
+
+        private fun collectEditableNodes(node: AccessibilityNodeInfo?, out: MutableList<AccessibilityNodeInfo>) {
+            if (node == null) return
+            if (node.isEditable && node.className?.toString()?.contains("EditText") == true) out.add(node)
+            for (i in 0 until node.childCount) collectEditableNodes(node.getChild(i), out)
         }
 
         private fun collectText(node: AccessibilityNodeInfo?) {

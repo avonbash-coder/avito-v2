@@ -111,7 +111,9 @@ class OverlayService : Service() {
     private lateinit var etDateFrom: EditText
     private lateinit var etDateTo: EditText
     private var periodMode = "all"
-    private var lastReportText = ""
+    private var lastSoldReport = ""
+    private var lastWaitReport = ""
+    private var lastStockWarnings: List<String> = emptyList()
 
     // ══════════ Вкладка Склад ══════════
     private lateinit var incomeBox: LinearLayout
@@ -132,6 +134,7 @@ class OverlayService : Service() {
     private lateinit var etSbKey: EditText
     private lateinit var etZaiKey: EditText
     private lateinit var spZaiModel: Spinner
+    private lateinit var etMinStock: EditText
     private lateinit var tvTestResult: TextView
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -316,6 +319,8 @@ class OverlayService : Service() {
             copyToClipboard(etAiOutput.text.toString())
             togglePanel()
         })
+        box.addView(makeActionBtn("📥 Вставить ответ в чат Авито", "#E17055") { insertReplyIntoAvitoChat() })
+        box.addView(makeActionBtn("⏳ Записать клиентку в ожидание (из чата)", "#E17055") { addClientToWaitlistFromChat() })
         return box
     }
 
@@ -489,7 +494,11 @@ class OverlayService : Service() {
         }
         tvOrdersSummary = TextView(this).apply { text = "Загрузка..."; typeface = Typeface.DEFAULT_BOLD; textSize = 13f }
         sumCard.addView(tvOrdersSummary)
-        sumCard.addView(makeSmallBtn("📋 Скопировать отчёт за период", "#00B894", "#FFFFFF") { copyToClipboard(lastReportText) })
+        sumCard.addView(makeSmallBtn("📋 Скопировать полный отчёт", "#00B894", "#FFFFFF") {
+            val rep = buildFullReport()
+            if (rep.isEmpty()) Toast.makeText(this@OverlayService, "Данные ещё загружаются...", Toast.LENGTH_SHORT).show()
+            else copyToClipboard(rep)
+        })
         box.addView(sumCard)
 
         ordersListBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -580,12 +589,18 @@ class OverlayService : Service() {
         if (idx >= 0) spZaiModel.setSelection(idx)
         box.addView(TextView(this).apply { text = "Модель Z.ai (список из базы):"; typeface = Typeface.DEFAULT_BOLD })
         box.addView(spZaiModel)
+        box.addView(TextView(this).apply { text = "Сигнал «пора заказывать партию»:"; typeface = Typeface.DEFAULT_BOLD; setPadding(0, 10, 0, 0) })
+        etMinStock = makeInput("Минимальный остаток для сигнала (по умолчанию 5)", prefs().getString("min_stock", "5") ?: "5").apply {
+            inputType = InputType.TYPE_CLASS_NUMBER
+        }
+        box.addView(etMinStock)
         box.addView(makeActionBtn("💾 Сохранить настройки", "#00B894") {
             prefs().edit()
                 .putString("sb_url", etSbUrl.text.toString().trim().removeSuffix("/"))
                 .putString("sb_key", etSbKey.text.toString().trim())
                 .putString("zai_key", etZaiKey.text.toString().trim())
                 .putString("zai_model", spZaiModel.selectedItem?.toString() ?: "glm-4.7-flash")
+                .putString("min_stock", (etMinStock.text.toString().toIntOrNull() ?: 5).toString())
                 .apply()
             Toast.makeText(this@OverlayService, "Настройки сохранены! ✅", Toast.LENGTH_SHORT).show()
             loadAllDataAsync()
@@ -667,9 +682,17 @@ class OverlayService : Service() {
 
     private fun renderStockUI() {
         stockListBox.removeAllViews()
+        val minStock = (prefs().getString("min_stock", "5") ?: "5").toIntOrNull() ?: 5
+        val stockWarns = computeLowStockWarnings(batchesJson, stockJson, minStock)
         if (batchesJson.length() == 0) {
             stockListBox.addView(TextView(this@OverlayService).apply { text = "Нет данных склада. Проверьте ключи в ⚙️" })
         } else {
+            if (stockWarns.isNotEmpty()) {
+                stockListBox.addView(TextView(this@OverlayService).apply {
+                    text = "⚠️ Пора заказывать партию:\n" + stockWarns.joinToString("\n") { "• $it" }
+                    typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.parseColor("#E17055")); setPadding(0, 4, 0, 8)
+                })
+            }
             for (i in 0 until batchesJson.length()) {
                 val b = batchesJson.getJSONObject(i)
                 val bId = b.getInt("id")
@@ -691,7 +714,11 @@ class OverlayService : Service() {
                             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                         })
                         row.addView(makeSmallBtn("-", "#DFE6E9", "#222222") { if (qty > 0) patchStockItemAsync(itemId, qty - 1) })
-                        row.addView(TextView(this@OverlayService).apply { text = " $qty шт "; typeface = Typeface.DEFAULT_BOLD })
+                        row.addView(TextView(this@OverlayService).apply {
+                            text = if (qty <= minStock) " $qty шт ⚠️" else " $qty шт "
+                            typeface = Typeface.DEFAULT_BOLD
+                            if (qty <= minStock) setTextColor(Color.parseColor("#E17055"))
+                        })
                         row.addView(makeSmallBtn("+", "#DFE6E9", "#222222") { patchStockItemAsync(itemId, qty + 1) })
                         stockListBox.addView(row)
                     }
@@ -847,6 +874,14 @@ class OverlayService : Service() {
         val sbKey = (prefs().getString("sb_key", "") ?: "").trim()
         Thread {
             try {
+                try {
+                    val (cb, bres) = httpReq("$sbUrl/rest/v1/batches?select=*&order=id.asc", sbKey)
+                    val (cs, sres) = httpReq("$sbUrl/rest/v1/stock_items?select=*&order=id.asc", sbKey)
+                    lastStockWarnings = if (cb in 200..299 && cs in 200..299) {
+                        val minStock = (prefs().getString("min_stock", "5") ?: "5").toIntOrNull() ?: 5
+                        computeLowStockWarnings(JSONArray(bres), JSONArray(sres), minStock)
+                    } else emptyList()
+                } catch (_: Exception) { lastStockWarnings = emptyList() }
                 if (ordersSubTab == "sold") {
                     val (c, res) = httpReq("$sbUrl/rest/v1/orders?select=*&order=id.desc", sbKey)
                     mainHandler.post { renderSoldOrders(if (c in 200..299) JSONArray(res) else JSONArray()) }
@@ -915,8 +950,9 @@ class OverlayService : Service() {
             "custom" -> "За период ${etDateFrom.text} — ${etDateTo.text}"
             else -> "За всё время"
         }
-        lastReportText = "📊 Отчёт Авито ($periodLabel):\nПродано: ${soldB + soldG} шт (М: $soldB, Д: $soldG)\nВыручка: $totalRev ₽\nКомиссия Авито: -$totalComm ₽\nЧистый доход: $totalNet ₽\nВозвратов: $retCount"
-        tvOrdersSummary.text = "$periodLabel: Продано ${soldB + soldG} шт (М:$soldB, Д:$soldG)\nВыручка: $totalRev ₽ | Ком: -$totalComm ₽ | Доход: $totalNet ₽"
+        lastSoldReport = "Продано: ${soldB + soldG} шт (М: $soldB, Д: $soldG)\nВыручка: $totalRev ₽\nКомиссия Авито: -$totalComm ₽\nЧистый доход: $totalNet ₽\nВозвратов: $retCount"
+        val warnHint = if (lastStockWarnings.isNotEmpty()) "\n⚠️ Мало на складе: ${lastStockWarnings.size} поз. — подробнее в отчёте" else ""
+        tvOrdersSummary.text = "$periodLabel: Продано ${soldB + soldG} шт (М:$soldB, Д:$soldG)\nВыручка: $totalRev ₽ | Ком: -$totalComm ₽ | Доход: $totalNet ₽$warnHint"
     }
 
     private fun markOrderReturnedAsync(orderId: Int, sz: String, b: Int, g: Int) {
@@ -931,7 +967,7 @@ class OverlayService : Service() {
 
     private fun renderWaitlist(arr: JSONArray) {
         ordersListBox.removeAllViews()
-        var needB = 0; var needG = 0
+        var needB = 0; var needG = 0; var staleCount = 0
         for (i in 0 until arr.length()) {
             val w = arr.getJSONObject(i)
             val b = w.optInt("qty_boy"); val g = w.optInt("qty_girl")
@@ -939,8 +975,12 @@ class OverlayService : Service() {
             val sz = w.optString("size_code", "L")
             val name = w.optString("client_name", "Без имени")
             val msg = w.optString("first_message", "")
+            val days = daysSince(w.optString("created_at_str", ""))
+            if (days >= 3) staleCount++
             val card = LinearLayout(this@OverlayService).apply {
-                orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.WHITE); setPadding(14, 12, 14, 12)
+                orientation = LinearLayout.VERTICAL
+                setBackgroundColor(if (days >= 3) Color.parseColor("#FFF8E1") else Color.WHITE)
+                setPadding(14, 12, 14, 12)
                 layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(0, 0, 0, 10) }
             }
             val topRow = LinearLayout(this@OverlayService).apply { orientation = LinearLayout.HORIZONTAL }
@@ -951,6 +991,11 @@ class OverlayService : Service() {
             topRow.addView(TextView(this@OverlayService).apply {
                 text = "Размер $sz"; textSize = 11.5f; typeface = Typeface.DEFAULT_BOLD
                 setBackgroundColor(Color.parseColor("#FFEAA7")); setPadding(10, 2, 10, 2)
+            })
+            if (days >= 3) topRow.addView(TextView(this@OverlayService).apply {
+                text = "⏰ $days дн."; textSize = 11.5f; typeface = Typeface.DEFAULT_BOLD
+                setBackgroundColor(Color.parseColor("#FDCB6E")); setPadding(10, 2, 10, 2)
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(6, 0, 0, 0) }
             })
             card.addView(topRow)
             card.addView(TextView(this@OverlayService).apply {
@@ -973,8 +1018,10 @@ class OverlayService : Service() {
             card.addView(btnRow)
             ordersListBox.addView(card)
         }
-        lastReportText = "⏳ Лист ожидания: всего ждут привоз Мальчик $needB шт, Девочка $needG шт"
-        tvOrdersSummary.text = lastReportText
+        lastWaitReport = "Всего ждут привоз — Мальчик: $needB шт, Девочка: $needG шт" +
+                (if (staleCount > 0) "\n⏰ Давних записей (3+ дня): $staleCount — напомните о себе!" else "")
+        val warnHint = if (lastStockWarnings.isNotEmpty()) "\n⚠️ Мало на складе: ${lastStockWarnings.size} поз. — подробнее в отчёте" else ""
+        tvOrdersSummary.text = "⏳ $lastWaitReport$warnHint"
     }
 
     private fun convertWaitlistToOrderAsync(waitId: Int, name: String, sz: String, b: Int, g: Int) {
@@ -987,6 +1034,112 @@ class OverlayService : Service() {
                 Toast.makeText(this@OverlayService, "Перенесено в Лот — проверьте доставку и нажмите Списать!", Toast.LENGTH_LONG).show()
             }
         }.start()
+    }
+
+    private fun insertReplyIntoAvitoChat() {
+        val reply = etAiOutput.text.toString().trim()
+        val isNotReply = reply.isEmpty() || reply.startsWith("Думаю") || reply.startsWith("Укажите ключ") ||
+                reply.startsWith("⚠️") || reply.startsWith("❓") || reply.startsWith("💳") || reply.startsWith("🔑") || reply.startsWith("🌐")
+        if (isNotReply) { Toast.makeText(this, "Сначала сгенерируйте ответ (✨)", Toast.LENGTH_SHORT).show(); return }
+        val ok = ScreenReaderService.insertTextIntoAvitoChat(reply)
+        if (ok) {
+            togglePanel()
+            Toast.makeText(this, "Ответ вставлен в чат — проверьте и нажмите «Отправить» ✅", Toast.LENGTH_LONG).show()
+        } else {
+            copyToClipboard(reply)
+            Toast.makeText(this, "Не нашла поле ввода чата. Откройте чат в Авито и попробуйте ещё раз (ответ уже в буфере).", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun addClientToWaitlistFromChat() {
+        val chat = etChatInput.text.toString().trim()
+        if (chat.isEmpty()) { Toast.makeText(this, "Сначала нажмите «🔄 Считать чат»", Toast.LENGTH_SHORT).show(); return }
+        val p = parseClientFromChat(chat)
+        if (p.name.isNotEmpty()) etClientName.setText(p.name)
+        if (p.firstMsg.isNotEmpty()) etFirstMsg.setText(p.firstMsg)
+        if (p.size.isNotEmpty()) selectSize(p.size)
+        if (p.boy > 0) qtyBoy = p.boy
+        if (p.girl > 0) qtyGirl = p.girl
+        if (p.boy == 0 && p.girl == 0) qtyBoy = 1
+        updateLotCalculations()
+        switchTab("lot")
+        Toast.makeText(this, "Данные из чата подставлены — проверьте количество и нажмите «⏳ В лист ожидания»", Toast.LENGTH_LONG).show()
+    }
+
+    private class ParsedClient(val name: String, val size: String, val boy: Int, val girl: Int, val firstMsg: String)
+
+    private fun parseClientFromChat(chat: String): ParsedClient {
+        val lines = chat.lines().map { it.trim() }.filter { it.length > 1 }
+        val name = (lines.firstOrNull() ?: "").take(30)
+        val firstMsg = lines.firstOrNull { it.length > 15 && !it.contains("В сети") && !it.contains("Трусики") && !it.contains("180 ₽") && it != name } ?: ""
+        val size = when (Regex("\\b(xxl|2xl|xl|l|m|s)\\b", RegexOption.IGNORE_CASE).find(chat)?.value?.toUpperCase(Locale.ROOT)) {
+            "XXL", "2XL", "XL" -> "L"
+            "L" -> "L"
+            "M" -> "M"
+            "S" -> "S"
+            else -> ""
+        }
+        val mQty = Regex("(\\d{1,2})\\s*(шт|пар|пары|пару|трусик)", RegexOption.IGNORE_CASE).find(chat)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+        val mWant = Regex("(?:хочу|нужно|возьм\\w*|отдам|будет)\\s+(\\d{1,2})", RegexOption.IGNORE_CASE).find(chat)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+        var qty = maxOf(mQty, mWant)
+        if (qty == 0) {
+            val words = listOf("две" to 2, "два" to 2, "три" to 3, "четыре" to 4, "пять" to 5, "шесть" to 6, "семь" to 7)
+            for ((wd, n) in words) {
+                if (Regex("(?<![а-яёА-ЯЁ])" + wd + "(?![а-яёА-ЯЁ])", RegexOption.IGNORE_CASE).containsMatchIn(chat)) { qty = n; break }
+            }
+        }
+        if (qty > 20) qty = 20
+        val isGirl = Regex("девочк|дочк", RegexOption.IGNORE_CASE).containsMatchIn(chat)
+        val isBoy = Regex("мальч|сын", RegexOption.IGNORE_CASE).containsMatchIn(chat)
+        var boy = 0; var girl = 0
+        if (qty > 0) { if (isGirl && !isBoy) girl = qty else boy = qty }
+        return ParsedClient(name, size, boy, girl, firstMsg)
+    }
+
+    private fun computeLowStockWarnings(batchesArr: JSONArray, stockArr: JSONArray, minStock: Int): List<String> {
+        val out = mutableListOf<String>()
+        try {
+            for (i in 0 until batchesArr.length()) {
+                val b = batchesArr.getJSONObject(i)
+                val bId = b.getInt("id")
+                var qBoy = 0; var qGirl = 0
+                for (j in 0 until stockArr.length()) {
+                    val s = stockArr.getJSONObject(j)
+                    if (s.getInt("batch_id") != bId) continue
+                    val g = s.getString("gender")
+                    if (g.startsWith("М", true)) qBoy += s.getInt("quantity") else if (g.startsWith("Д", true)) qGirl += s.getInt("quantity")
+                }
+                if (qBoy <= minStock) out.add("${b.getString("batch_name")} — Мальчик: осталось $qBoy шт")
+                if (qGirl <= minStock) out.add("${b.getString("batch_name")} — Девочка: осталось $qGirl шт")
+            }
+        } catch (_: Exception) {}
+        return out
+    }
+
+    private fun buildFullReport(): String {
+        if (lastSoldReport.isEmpty() && lastWaitReport.isEmpty()) return ""
+        val periodLabel = when (periodMode) {
+            "today" -> "Сегодня"
+            "month" -> "За текущий месяц"
+            "custom" -> "За период ${etDateFrom.text} — ${etDateTo.text}"
+            else -> "За всё время"
+        }
+        val sb = StringBuilder()
+        sb.append("📊 Отчёт Авито ($periodLabel)")
+        if (lastSoldReport.isNotEmpty()) sb.append("\n\n— Продажи —\n").append(lastSoldReport)
+        if (lastWaitReport.isNotEmpty()) sb.append("\n\n— Лист ожидания —\n").append(lastWaitReport)
+        if (lastStockWarnings.isNotEmpty()) sb.append("\n\n— ⚠️ Пора заказывать партию —\n").append(lastStockWarnings.joinToString("\n") { "• $it" })
+        return sb.toString()
+    }
+
+    private fun daysSince(dateStr: String): Int {
+        return try {
+            if (dateStr.length < 10) 0
+            else {
+                val d = SimpleDateFormat("dd.MM.yyyy", Locale.getDefault()).parse(dateStr.substring(0, 10))
+                if (d == null) 0 else ((Date().time - d.time) / 86400000L).toInt()
+            }
+        } catch (_: Exception) { 0 }
     }
 
     private fun askAiAsync() {
