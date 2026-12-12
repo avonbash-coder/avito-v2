@@ -70,8 +70,13 @@ class OverlayService : Service() {
     private var isOpen = false
     private val mainHandler = Handler(Looper.getMainLooper())
     private val sections = mutableMapOf<String, LinearLayout>()
-    private val sectionKeys = listOf("chat", "avchats", "lot", "orders", "stock", "photo", "settings")
-    private val tabBtns = mutableListOf<Button>()
+    private val sectionKeys = listOf(
+        "avitems", "avchats", "orders", "income", "stock",
+        "menu", "chat", "lot", "photo", "settings",
+        "soon_items", "soon_demand", "soon_stats", "soon_reviews",
+        "soon_returns", "soon_texts", "soon_titles", "soon_analysis"
+    )
+    private val navBtns = mutableMapOf<String, Button>()
 
     // ══════════ Данные Supabase ══════════
     private var batchesJson = JSONArray()
@@ -97,6 +102,11 @@ class OverlayService : Service() {
     private var avCurrentChatId: String? = null
     private var avCurrentChatTitle = ""
     private var avLastTranscript = ""
+
+    // ══════════ Вкладка Мои объявления ══════════
+    private lateinit var tvAvItemsStatus: TextView
+    private lateinit var avItemsSummary: TextView
+    private lateinit var avItemsBox: LinearLayout
 
     // ══════════ Вкладка Лот ══════════
     private var selectedSize = "L"
@@ -136,6 +146,14 @@ class OverlayService : Service() {
     private var editingWaitId = -1
     private var pendingDeleteWaitId = -1
 
+    // ══════════ Вкладка Доход ══════════
+    private lateinit var btnIncAll: TextView
+    private lateinit var btnIncMonth: TextView
+    private var incomeMode = "all"
+    private lateinit var tvIncomePlate: TextView
+    private lateinit var tvIncomeSub: TextView
+    private lateinit var tvIncomeBreakdown: TextView
+
     // ══════════ Вкладка Склад ══════════
     private lateinit var incomeBox: LinearLayout
     private lateinit var stockListBox: LinearLayout
@@ -161,6 +179,9 @@ class OverlayService : Service() {
     private lateinit var etAvitoClientSecret: EditText
     private lateinit var tvAvitoResult: TextView
     private lateinit var tvAvitoStats: TextView
+    private lateinit var etAvito2ClientId: EditText
+    private lateinit var etAvito2ClientSecret: EditText
+    private lateinit var tvAvito2Result: TextView
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -251,11 +272,17 @@ class OverlayService : Service() {
             gravity = Gravity.CENTER_VERTICAL
         }
         topBar.addView(TextView(this).apply {
-            text = "Авито Помощник v3.4"
+            text = "Авито Помощник v3.5"
             setTextColor(Color.WHITE)
             textSize = 16f
             setTypeface(null, Typeface.BOLD)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        topBar.addView(Button(this).apply {
+            text = "☰ Меню"
+            setTextColor(Color.WHITE)
+            background = roundedBg("#A50E8C", 18)
+            setOnClickListener { showSection("menu") }
         })
         topBar.addView(Button(this).apply {
             text = "Свернуть ✕"
@@ -265,13 +292,55 @@ class OverlayService : Service() {
         })
         panel.addView(topBar)
 
-        val tabBar = LinearLayout(this).apply {
+        val scroll = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
+            setPadding(20, 16, 20, 24)
+        }
+        val contentHolder = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        sections["avitems"] = buildAvItemsSection()
+        sections["avchats"] = buildAvChatsSection()
+        sections["orders"] = buildOrdersSection()
+        sections["income"] = buildIncomeSection()
+        sections["stock"] = buildStockSection()
+        sections["menu"] = buildMenuSection()
+        sections["chat"] = buildChatSection()
+        sections["lot"] = buildLotSection()
+        sections["photo"] = buildPhotoSection()
+        sections["settings"] = buildSettingsSection()
+        sections["soon_items"] = buildSoonSection("🛠 Работа с объявлениями",
+            "Сделаю в следующих сборках: смена цены прямо из приложения (API Авито это умеет), услуги продвижения, ИИ подготовит заголовок и описание для копирования в кабинет. Создание новых объявлений через официальный API закрыто — только через кабинет Авито.")
+        sections["soon_demand"] = buildSoonSection("📊 Аналитика спроса",
+            "Сделаю в следующих сборках: вставка поисковых запросов из твоего инструмента (скопировала — вставила), график по дням, история по городам и ИИ-выводы («спрос растёт — поднимай цену»). Важно: официального API по аналитике спроса у Авито нет, поэтому вставка, а не живые данные.")
+        sections["soon_stats"] = buildSoonSection("📈 Статистика и уровень сервиса",
+            "Сделаю в следующих сборках: сводка за 7/30 дней по всем объявлениям и карточка уровня сервиса, куда раз в неделю вносишь проценты — приложение будет хранить и показывать динамику. Пока статистика по объявлениям живёт в «Мои объявления».")
+        sections["soon_reviews"] = buildSoonSection("⭐ Отзывы",
+            "Сделаю в следующих сборках: список отзывов из API Авито, черновик ответа ИИ по твоему шаблону благодарности и отправка ответа прямо из приложения, плюс сообщение покупателю «написала вам отзыв, буду благодарна за ваш».")
+        sections["soon_returns"] = buildSoonSection("↩️ Возвраты",
+            "Сделаю в следующих сборках: все заказы с пометкой «Возврат» соберутся сюда — суммы, размеры, даты. Кнопка «Возврат / Отказ» уже работает в разделе «Заказы».")
+        sections["soon_texts"] = buildSoonSection("📝 Уникализация текстов",
+            "Сделаю в следующих сборках: вставляешь описание — ИИ переписывает его в 2–3 уникальных варианта, чтобы Авито не считал объявления дублями.")
+        sections["soon_titles"] = buildSoonSection("🎯 Подбор заголовков",
+            "Сделаю в следующих сборках: варианты заголовков на основе частотных поисковых запросов (из «Аналитики спроса») и ИИ.")
+        sections["soon_analysis"] = buildSoonSection("🔍 Анализ объявлений",
+            "Сделаю в следующих сборках: ИИ-разбор твоих объявлений и конкурентов — вставила текст, получила сильные и слабые стороны и чем перебить.")
+        for (key in sectionKeys) contentHolder.addView(sections.getValue(key))
+        scroll.addView(contentHolder)
+        panelScroll = scroll
+        panel.addView(scroll)
+
+        val bottomBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setBackgroundColor(Color.WHITE)
-            setPadding(8, 8, 8, 8)
+            setPadding(8, 6, 8, 10)
         }
-        val tabNames = listOf("🤖 ИИ", "💬 Чаты", "📦 Лот", "💰 Заказы", "📊 Склад", "🖼 Фото", "⚙️")
-        tabNames.forEachIndexed { idx, name ->
+        val navNames = linkedMapOf(
+            "avitems" to "📢 Объявления",
+            "avchats" to "💬 Чаты",
+            "orders" to "📦 Заказы",
+            "income" to "💰 Доход",
+            "stock" to "🗄 Склад"
+        )
+        for ((k, name) in navNames) {
             val b = Button(this).apply {
                 text = name
                 textSize = 10f
@@ -279,48 +348,112 @@ class OverlayService : Service() {
                 setTextColor(Color.parseColor("#2D3436"))
                 background = roundedBg("#FFFFFF", 10)
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-                setOnClickListener { showSection(idx) }
+                setOnClickListener { showSection(k) }
             }
-            tabBtns.add(b)
-            tabBar.addView(b)
+            navBtns[k] = b
+            bottomBar.addView(b)
         }
-        panel.addView(tabBar)
-
-        val scroll = ScrollView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
-            setPadding(20, 16, 20, 24)
-        }
-        val contentHolder = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        sections["chat"] = buildChatSection()
-        sections["avchats"] = buildAvChatsSection()
-        sections["lot"] = buildLotSection()
-        sections["orders"] = buildOrdersSection()
-        sections["stock"] = buildStockSection()
-        sections["photo"] = buildPhotoSection()
-        sections["settings"] = buildSettingsSection()
-        for (key in sectionKeys) contentHolder.addView(sections.getValue(key))
-        scroll.addView(contentHolder)
-        panelScroll = scroll
-        panel.addView(scroll)
-        showSection(0)
+        panel.addView(bottomBar)
+        showSection("avitems")
     }
 
-    private fun showSection(index: Int) {
-        for (i in sectionKeys.indices) {
-            sections[sectionKeys[i]]?.visibility = if (i == index) View.VISIBLE else View.GONE
-            tabBtns[i].background = roundedBg(if (i == index) "#CB11AB" else "#FFFFFF", 10)
-            tabBtns[i].setTextColor(if (i == index) Color.WHITE else Color.parseColor("#2D3436"))
+    private fun showSection(key: String) {
+        for (k in sectionKeys) {
+            val v = sections[k] ?: continue
+            v.visibility = if (k == key) View.VISIBLE else View.GONE
         }
-        when (sectionKeys[index]) {
+        for ((k, b) in navBtns) {
+            b.background = roundedBg(if (k == key) "#CB11AB" else "#FFFFFF", 10)
+            b.setTextColor(if (k == key) Color.WHITE else Color.parseColor("#2D3436"))
+        }
+        when (key) {
             "stock" -> loadAllDataAsync()
             "orders" -> loadOrdersAndWaitlistAsync()
             "avchats" -> loadAvitoChatsAsync()
+            "avitems" -> loadAvitoItemsAsync()
+            "income" -> loadIncomeAsync()
         }
     }
 
     private fun switchTab(key: String) {
-        val index = sectionKeys.indexOf(key)
-        if (index >= 0) showSection(index)
+        showSection(key)
+    }
+
+    private fun buildMenuSection(): LinearLayout {
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        box.addView(TextView(this).apply {
+            text = "Меню — все разделы"; typeface = Typeface.DEFAULT_BOLD; textSize = 15f; setPadding(0, 2, 0, 8)
+        })
+        addMenuRow(box, "📢", "Мои объявления — живые данные Авито", "avitems")
+        addMenuRow(box, "🛠", "Работа с объявлениями", "soon_items")
+        addMenuRow(box, "💬", "Сообщения с ИИ — живые чаты", "avchats")
+        addMenuRow(box, "🧾", "Резервный чат ИИ (считать с экрана)", "chat")
+        addMenuRow(box, "📦", "Заказы и заявки", "orders")
+        addMenuRow(box, "⏳", "Лист ожидания", "wait")
+        addMenuRow(box, "📊", "Аналитика спроса", "soon_demand")
+        addMenuRow(box, "📈", "Статистика и уровень сервиса", "soon_stats")
+        addMenuRow(box, "🧮", "Лот — быстрый расчёт заказа", "lot")
+        addMenuRow(box, "⭐", "Отзывы", "soon_reviews")
+        addMenuRow(box, "↩️", "Возвраты", "soon_returns")
+        addMenuRow(box, "💰", "Доход", "income")
+        addMenuRow(box, "🗄", "Склад", "stock")
+        addMenuRow(box, "🖼", "Уникализация фото", "photo")
+        addMenuRow(box, "📝", "Уникализация текстов", "soon_texts")
+        addMenuRow(box, "🎯", "Подбор заголовков", "soon_titles")
+        addMenuRow(box, "🔍", "Анализ объявлений и конкурентов", "soon_analysis")
+        addMenuRow(box, "⚙️", "Настройки", "settings")
+        return box
+    }
+
+    private fun addMenuRow(parent: LinearLayout, icon: String, label: String, key: String) {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = roundedBg("#FFFFFF", 14)
+            setPadding(14, 12, 14, 12)
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(0, 0, 0, 8) }
+            setOnClickListener {
+                if (key == "wait") {
+                    ordersSubTab = "wait"
+                    showSection("orders")
+                } else showSection(key)
+            }
+        }
+        row.addView(TextView(this).apply { text = icon; textSize = 16f; setPadding(0, 0, 12, 0) })
+        row.addView(TextView(this).apply {
+            text = label; typeface = Typeface.DEFAULT_BOLD; textSize = 13.5f
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        if (key.startsWith("soon")) {
+            row.addView(TextView(this).apply {
+                text = "скоро"; textSize = 10f; setTextColor(Color.WHITE)
+                background = roundedBg("#BC3D96", 8); setPadding(8, 2, 8, 2)
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(0, 0, 8, 0) }
+            })
+        }
+        row.addView(TextView(this).apply {
+            text = "›"; textSize = 16f; setTextColor(Color.parseColor("#8D297F")); typeface = Typeface.DEFAULT_BOLD
+        })
+        parent.addView(row)
+    }
+
+    private fun buildSoonSection(title: String, body: String): LinearLayout {
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedBg("#FFFFFF", 16)
+            setPadding(16, 14, 16, 16)
+        }
+        card.addView(TextView(this).apply { text = title; typeface = Typeface.DEFAULT_BOLD; textSize = 15f })
+        card.addView(TextView(this).apply {
+            text = body; textSize = 12.5f; setTextColor(Color.DKGRAY); setPadding(0, 8, 0, 8)
+        })
+        card.addView(TextView(this).apply {
+            text = "В планах — скажи «делаем», и этот раздел приедет в следующей сборке."
+            textSize = 11.5f; typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.parseColor("#8D297F"))
+        })
+        box.addView(card)
+        return box
     }
 
     private fun buildChatSection(): LinearLayout {
@@ -796,6 +929,308 @@ class OverlayService : Service() {
         return SimpleDateFormat("dd.MM HH:mm", Locale.getDefault()).format(Date(unix * 1000))
     }
 
+    // ══════════ 📢 Мои объявления (живые данные Авито) ══════════
+
+    private class AvItem(val id: Long, val title: String, val price: Int, val status: String)
+
+    private fun buildAvItemsSection(): LinearLayout {
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val topRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        topRow.addView(TextView(this).apply {
+            text = "📢 Мои объявления:"; typeface = Typeface.DEFAULT_BOLD
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        topRow.addView(makeSmallBtn("🔄 Обновить", "#F1F1F5", "#222222") { loadAvitoItemsAsync() })
+        box.addView(topRow)
+        tvAvItemsStatus = TextView(this).apply {
+            text = "Подтягиваю объявления и статистику прямо из Авито."; textSize = 12f; setTextColor(Color.DKGRAY); setPadding(0, 6, 0, 8)
+        }
+        box.addView(tvAvItemsStatus)
+        avItemsSummary = TextView(this).apply {
+            typeface = Typeface.DEFAULT_BOLD; textSize = 12.5f; setTextColor(Color.parseColor("#8D297F")); setPadding(0, 0, 0, 6)
+        }
+        box.addView(avItemsSummary)
+        avItemsBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        box.addView(avItemsBox)
+        return box
+    }
+
+    private fun loadAvitoItemsAsync() {
+        val clientId = prefs().getString("avito_client_id", "") ?: ""
+        if (clientId.isEmpty()) {
+            tvAvItemsStatus.text = "Сначала введи ключи Авито в ⚙️ и нажми «Проверить связь с Авито»."
+            return
+        }
+        tvAvItemsStatus.text = "Загружаю объявления и статистику... ⏳"
+        Thread {
+            try {
+                val (tc, tRes) = fetchAvitoToken()
+                if (tc != 200) {
+                    mainHandler.post { tvAvItemsStatus.text = "Ключи не приняты (HTTP $tc) — проверь ⚙️." }
+                    return@Thread
+                }
+                val token = tRes
+                val userId = getAvitoUserIdSync(token)
+                if (userId == null) {
+                    mainHandler.post { tvAvItemsStatus.text = "Не удалось определить профиль — нажми «Проверить связь с Авито» в ⚙️." }
+                    return@Thread
+                }
+                var ic = -1; var iRes = ""
+                val (i1, ir1) = avitoHttp("https://api.avito.ru/core/v1/items?per_page=100", "GET", token)
+                ic = i1; iRes = ir1
+                if (ic !in 200..299) {
+                    val (i2, ir2) = avitoHttp("https://api.avito.ru/core/v1/items", "GET", token)
+                    if (i2 in 200..299) { ic = i2; iRes = ir2 }
+                }
+                if (ic !in 200..299) {
+                    mainHandler.post { tvAvItemsStatus.text = "Объявления: HTTP $ic" }
+                    return@Thread
+                }
+                val rootItems = JSONObject(iRes)
+                val arr = rootItems.optJSONArray("resources") ?: rootItems.optJSONArray("items")
+                val items = mutableListOf<AvItem>()
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val o = arr.getJSONObject(i)
+                        val id = o.optLong("id", o.optLong("item_id", -1))
+                        if (id <= 0) continue
+                        items.add(AvItem(id, o.optString("title", "Объявление").ifEmpty { "Объявление" }, o.optInt("price", -1), o.optString("status", "")))
+                    }
+                }
+                if (items.isEmpty()) {
+                    mainHandler.post { renderAvItems(emptyList(), emptyMap(), false) }
+                    return@Thread
+                }
+                val ids = items.map { it.id }
+                val perItem = HashMap<Long, IntArray>()
+                var lastSc = -1
+                var statsHint = ""
+                val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
+                val cal = java.util.Calendar.getInstance()
+                val dateTo = sdf.format(cal.time)
+                cal.add(java.util.Calendar.DAY_OF_YEAR, -30)
+                val dateFrom = sdf.format(cal.time)
+                var idx = 0
+                while (idx < ids.size) {
+                    val end = Math.min(idx + 20, ids.size)
+                    val idsArr = JSONArray()
+                    for (j in idx until end) idsArr.put(ids[j])
+                    val body = JSONObject().put("itemIds", idsArr).put("dateFrom", dateFrom).put("dateTo", dateTo)
+                    val (sc, sRes) = avitoHttp("https://api.avito.ru/stats/v1/accounts/$userId/items", "POST", token, body.toString())
+                    lastSc = sc
+                    if (sc in 200..299) {
+                        val sRoot = JSONObject(sRes)
+                        val itemsArr = sRoot.optJSONObject("result")?.optJSONArray("items") ?: sRoot.optJSONArray("items")
+                        if (itemsArr != null) {
+                            for (i in 0 until itemsArr.length()) {
+                                val it2 = itemsArr.getJSONObject(i)
+                                val iid = it2.optLong("itemId", -1)
+                                val st = it2.optJSONArray("stats") ?: continue
+                                var v = 0; var c = 0; var f = 0
+                                for (j in 0 until st.length()) {
+                                    val d = st.getJSONObject(j)
+                                    v += d.optInt("uniqViews", d.optInt("views", 0))
+                                    c += d.optInt("uniqContacts", d.optInt("contacts", 0))
+                                    f += d.optInt("uniqFavorites", d.optInt("favorites", 0))
+                                }
+                                val prev = perItem[iid] ?: intArrayOf(0, 0, 0)
+                                perItem[iid] = intArrayOf(prev[0] + v, prev[1] + c, prev[2] + f)
+                            }
+                        }
+                    } else if (sc == 403) {
+                        statsHint = " Статистика закрыта на тарифе (HTTP 403) — покажу объявления без цифр."
+                    }
+                    idx = end
+                }
+                val statsOk = lastSc in 200..299
+                mainHandler.post {
+                    renderAvItems(items, perItem, statsOk)
+                    if (!statsOk) tvAvItemsStatus.text = "Объявления получены, но статистика не пришла (HTTP $lastSc).$statsHint"
+                }
+            } catch (e: Exception) {
+                mainHandler.post { tvAvItemsStatus.text = "Ошибка сети: ${e.message}" }
+            }
+        }.start()
+    }
+
+    private fun renderAvItems(items: List<AvItem>, stats: Map<Long, IntArray>, statsOk: Boolean) {
+        avItemsBox.removeAllViews()
+        if (items.isEmpty()) {
+            avItemsSummary.text = ""
+            avItemsBox.addView(TextView(this).apply {
+                text = "Объявления не найдены — проверь «Проверить связь с Авито» в ⚙️."
+                setPadding(0, 4, 0, 4)
+            })
+            tvAvItemsStatus.text = "Обновлено: " + SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
+            return
+        }
+        val active = items.count { it.status == "active" }
+        var totV = 0; var totC = 0; var totF = 0
+        for (it2 in items) {
+            val s = stats[it2.id]
+            if (s != null) { totV += s[0]; totC += s[1]; totF += s[2] }
+        }
+        avItemsSummary.text = "Объявлений: ${items.size} (активных: $active)\nЗа 30 дней: $totV просм. · $totC контактов · $totF в избранном"
+        val sorted = items.sortedByDescending { stats[it.id]?.get(0) ?: 0 }
+        for (item in sorted) {
+            val s = stats[item.id] ?: intArrayOf(0, 0, 0)
+            val pct = if (s[0] > 0) String.format(Locale.getDefault(), "%.1f", s[1] * 100.0 / s[0]) else "—"
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = roundedBg("#FFFFFF", 14)
+                setPadding(14, 10, 14, 10)
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(0, 0, 0, 8) }
+            }
+            val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            top.addView(TextView(this).apply {
+                text = item.title.take(50); typeface = Typeface.DEFAULT_BOLD; textSize = 13f
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            })
+            top.addView(TextView(this).apply {
+                text = avitoStatusRu(item.status); textSize = 10.5f; typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.WHITE)
+                background = roundedBg(if (item.status == "active") "#00B894" else "#B2BEC3", 8); setPadding(8, 2, 8, 2)
+            })
+            card.addView(top)
+            card.addView(TextView(this).apply {
+                text = (if (item.price > 0) "${item.price} ₽  ·  " else "") + "👁 ${s[0]}  ·  ✉ ${s[1]}  ·  ❤ ${s[2]}  ·  конверсия $pct%"
+                textSize = 12f; setTextColor(Color.DKGRAY); setPadding(0, 3, 0, 0)
+            })
+            avItemsBox.addView(card)
+        }
+        if (statsOk) tvAvItemsStatus.text = "Обновлено: " + SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
+    }
+
+    private fun avitoStatusRu(status: String): String = when (status) {
+        "active" -> "Активно"
+        "expired" -> "Истёк срок"
+        "completed" -> "Завершено"
+        "archived" -> "В архиве"
+        "banned" -> "Заблокировано"
+        "rejected" -> "Отклонено"
+        "" -> "—"
+        else -> status
+    }
+
+    // ══════════ 💰 Доход ══════════
+
+    private fun buildIncomeSection(): LinearLayout {
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val modeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, 0, 0, 8) }
+        btnIncAll = TextView(this).apply {
+            text = "За всё время"; gravity = Gravity.CENTER; typeface = Typeface.DEFAULT_BOLD; setPadding(10, 12, 10, 12)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { setMargins(0, 0, 4, 0) }
+            setOnClickListener { incomeMode = "all"; loadIncomeAsync() }
+        }
+        btnIncMonth = TextView(this).apply {
+            text = "Этот месяц"; gravity = Gravity.CENTER; typeface = Typeface.DEFAULT_BOLD; setPadding(10, 12, 10, 12)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { setMargins(4, 0, 0, 0) }
+            setOnClickListener { incomeMode = "month"; loadIncomeAsync() }
+        }
+        modeRow.addView(btnIncAll); modeRow.addView(btnIncMonth); box.addView(modeRow)
+
+        val plate = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            background = roundedBg("#FFFFFF", 16)
+            setPadding(16, 14, 16, 14)
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(0, 0, 0, 10) }
+        }
+        val coinBg = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = px(16).toFloat()
+            setColors(intArrayOf(Color.parseColor("#00B894"), Color.parseColor("#00CEC9")))
+            orientation = GradientDrawable.Orientation.TL_BR
+        }
+        plate.addView(TextView(this).apply {
+            text = "₽"; setTextColor(Color.WHITE); textSize = 24f; typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER
+            background = coinBg
+            layoutParams = LinearLayout.LayoutParams(px(56), px(56)).apply { setMargins(0, 0, 14, 0) }
+        })
+        val plateCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        tvIncomePlate = TextView(this).apply {
+            text = "0 ₽"; typeface = Typeface.DEFAULT_BOLD; textSize = 22f; setTextColor(Color.parseColor("#2D3436"))
+        }
+        plateCol.addView(tvIncomePlate)
+        plateCol.addView(TextView(this).apply { text = "принесли продажи на Авито"; textSize = 12f; setTextColor(Color.DKGRAY) })
+        tvIncomeSub = TextView(this).apply { text = "за всё время"; textSize = 11f; setTextColor(Color.GRAY) }
+        plateCol.addView(tvIncomeSub)
+        plate.addView(plateCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        box.addView(plate)
+
+        tvIncomeBreakdown = TextView(this).apply { textSize = 12.5f; setPadding(0, 4, 0, 4) }
+        box.addView(tvIncomeBreakdown)
+        box.addView(makeSmallBtn("📋 Скопировать отчёт по доходу", "#F1F1F5", "#222222") { copyToClipboard(tvIncomeBreakdown.text.toString()) })
+        return box
+    }
+
+    private fun loadIncomeAsync() {
+        if (::btnIncAll.isInitialized) {
+            btnIncAll.background = roundedBg(if (incomeMode == "all") "#CB11AB" else "#FFFFFF", 12, "#E7DFEE")
+            btnIncAll.setTextColor(if (incomeMode == "all") Color.WHITE else Color.BLACK)
+            btnIncMonth.background = roundedBg(if (incomeMode == "month") "#CB11AB" else "#FFFFFF", 12, "#E7DFEE")
+            btnIncMonth.setTextColor(if (incomeMode == "month") Color.WHITE else Color.BLACK)
+            tvIncomeSub.text = if (incomeMode == "month") "за этот месяц" else "за всё время"
+        }
+        val sbUrl = (prefs().getString("sb_url", "") ?: "").trim().removeSuffix("/")
+        val sbKey = (prefs().getString("sb_key", "") ?: "").trim()
+        if (sbUrl.isEmpty() || sbKey.isEmpty()) {
+            tvIncomePlate.text = "— ₽"
+            tvIncomeBreakdown.text = "Заполни ключи Supabase в ⚙️ — и здесь появится доход."
+            return
+        }
+        tvIncomeBreakdown.text = "Считаю по заказам... ⏳"
+        Thread {
+            try {
+                val (c, res) = httpReq("$sbUrl/rest/v1/orders?select=*&order=id.desc&limit=300", sbKey)
+                val arr = if (c in 200..299) JSONArray(res) else JSONArray()
+                mainHandler.post { renderIncome(arr) }
+            } catch (e: Exception) {
+                mainHandler.post { tvIncomeBreakdown.text = "Ошибка сети: ${e.message}" }
+            }
+        }.start()
+    }
+
+    private fun renderIncome(arr: JSONArray) {
+        val monthKey = SimpleDateFormat("MM.yyyy", Locale.getDefault()).format(Date())
+        var rev = 0; var net = 0; var comm = 0; var cnt = 0; var ret = 0; var units = 0
+        val monthAgg = HashMap<String, IntArray>()
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            val dt = o.optString("created_at_str", "")
+            if (incomeMode == "month" && dt.length < 10) continue
+            if (incomeMode == "month" && dt.substring(3, 10) != monthKey) continue
+            val returned = o.optBoolean("is_returned", false)
+            if (returned) { ret++; continue }
+            val r = o.optInt("total_sum", 0)
+            rev += r
+            net += o.optInt("net_income", 0)
+            comm += o.optInt("commission_rub", 0)
+            cnt++
+            units += o.optInt("qty_boy", 0) + o.optInt("qty_girl", 0)
+            if (dt.length >= 10) {
+                val mk = dt.substring(3, 10)
+                val m = monthAgg[mk] ?: intArrayOf(0, 0, 0)
+                monthAgg[mk] = intArrayOf(m[0] + r, m[1] + o.optInt("net_income", 0), m[2] + 1)
+            }
+        }
+        tvIncomePlate.text = "$rev ₽"
+        val sb = StringBuilder()
+        sb.append("Продаж: $cnt · Трусов продано: $units шт · Комиссия Авито: -$comm ₽ · Чистый доход: $net ₽")
+        if (ret > 0) sb.append(" · Возвратов: $ret")
+        val months = monthAgg.keys.sortedDescending()
+        for (mk in months) {
+            val m = monthAgg[mk] ?: continue
+            sb.append("\n${monthRu(mk)} — ${m[0]} ₽ (доход ${m[1]} ₽, заказов ${m[2]})")
+        }
+        sb.append("\n\nВыручка — суммы лотов; чистый доход уже за вычетом комиссии Авито.")
+        tvIncomeBreakdown.text = sb.toString()
+    }
+
+    private fun monthRu(mk: String): String {
+        val names = listOf("январь", "февраль", "март", "апрель", "май", "июнь", "июль", "август", "сентябрь", "октябрь", "ноябрь", "декабрь")
+        val m = mk.substringBefore(".").toIntOrNull() ?: return mk
+        return if (m in 1..12) "${names[m - 1]} ${mk.substringAfter(".")}" else mk
+    }
+
     private fun buildLotSection(): LinearLayout {
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
 
@@ -1115,6 +1550,8 @@ class OverlayService : Service() {
                 .putString("min_stock", (etMinStock.text.toString().toIntOrNull() ?: 5).toString())
                 .putString("avito_client_id", etAvitoClientId.text.toString().trim())
                 .putString("avito_client_secret", etAvitoClientSecret.text.toString().trim())
+                .putString("avito2_client_id", etAvito2ClientId.text.toString().trim())
+                .putString("avito2_client_secret", etAvito2ClientSecret.text.toString().trim())
                 .apply()
             Toast.makeText(this@OverlayService, "Настройки сохранены! ✅", Toast.LENGTH_SHORT).show()
             loadAllDataAsync()
@@ -1132,8 +1569,20 @@ class OverlayService : Service() {
         box.addView(tvAvitoResult)
         box.addView(makeSmallBtn("📋 Скопировать результат Авито", "#F1F1F5", "#222222") { copyToClipboard(tvAvitoResult.text.toString()) })
 
+        box.addView(TextView(this).apply { text = "📊 Кабинет аналитики (второй аккаунт):"; typeface = Typeface.DEFAULT_BOLD; setPadding(0, 18, 0, 4) })
         box.addView(TextView(this).apply {
-            text = "💬 Переписки теперь живут на вкладке «Чаты»: список чатов, история, черновик ИИ и отправка по кнопке."
+            text = "У тебя два кабинета? Вставь сюда ключи второго — приложение проверит его отдельно, основные ключи не тронет."
+            textSize = 11.5f; setTextColor(Color.GRAY); setPadding(0, 0, 0, 4)
+        })
+        etAvito2ClientId = addFieldWithPaste("Client ID второго кабинета:", prefs().getString("avito2_client_id", "") ?: "")
+        etAvito2ClientSecret = addFieldWithPaste("Client Secret второго кабинета:", prefs().getString("avito2_client_secret", "") ?: "", true)
+        box.addView(makeActionBtn("📊 Проверить кабинет аналитики", "#0984E3") { testAvito2ApiAsync() })
+        tvAvito2Result = TextView(this).apply { setPadding(0, 6, 0, 8); textSize = 12.5f }
+        box.addView(tvAvito2Result)
+        box.addView(makeSmallBtn("📋 Скопировать результат проверки", "#F1F1F5", "#222222") { copyToClipboard(tvAvito2Result.text.toString()) })
+
+        box.addView(TextView(this).apply {
+            text = "🧭 Все разделы — кнопка «☰ Меню» в шапке. Внизу: Объявления · Чаты · Заказы · Доход · Склад."
             textSize = 11.5f; setTextColor(Color.parseColor("#8D297F")); setPadding(0, 6, 0, 8)
         })
 
@@ -1892,6 +2341,33 @@ class OverlayService : Service() {
         return tc to tRes
     }
 
+    private fun fetchAvitoToken2(): Pair<Int, String> {
+        val clientId = prefs().getString("avito2_client_id", "") ?: ""
+        val clientSecret = prefs().getString("avito2_client_secret", "") ?: ""
+        if (clientId.isEmpty() || clientSecret.isEmpty()) return 0 to "нет ключей второго кабинета"
+        val form = "grant_type=client_credentials" +
+                "&client_id=" + java.net.URLEncoder.encode(clientId, "UTF-8") +
+                "&client_secret=" + java.net.URLEncoder.encode(clientSecret, "UTF-8")
+        val (tc, tRes) = avitoHttp("https://api.avito.ru/token", "POST", null, form, formBody = true)
+        if (tc in 200..299) return 200 to JSONObject(tRes).getString("access_token")
+        return tc to tRes
+    }
+
+    private fun getAvitoUserId2Sync(token: String): String? {
+        val saved = prefs().getString("avito2_user_id", "") ?: ""
+        if (saved.isNotEmpty()) return saved
+        return try {
+            val (pc, pRes) = avitoHttp("https://api.avito.ru/core/v1/accounts/self", "GET", token)
+            if (pc in 200..299) {
+                val id = JSONObject(pRes).optLong("id", -1)
+                if (id > 0) {
+                    prefs().edit().putString("avito2_user_id", id.toString()).apply()
+                    id.toString()
+                } else null
+            } else null
+        } catch (_: Exception) { null }
+    }
+
     private fun sumStats(root: JSONObject): IntArray {
         var v = 0; var c = 0; var f = 0
         try {
@@ -2007,6 +2483,85 @@ class OverlayService : Service() {
                 mainHandler.post { tvAvitoResult.text = sb.toString() }
             } catch (e: Exception) {
                 mainHandler.post { tvAvitoResult.text = "Ошибка сети: ${e.message}" }
+            }
+        }.start()
+    }
+
+    private fun testAvito2ApiAsync() {
+        val clientId = etAvito2ClientId.text.toString().trim()
+        val clientSecret = etAvito2ClientSecret.text.toString().trim()
+        if (clientId.isEmpty() || clientSecret.isEmpty()) {
+            tvAvito2Result.text = "Вставь Client ID и Client Secret второго кабинета (у него своя регистрация приложения на developers.avito.ru) и нажми кнопку снова."
+            return
+        }
+        prefs().edit().putString("avito2_client_id", clientId).putString("avito2_client_secret", clientSecret).remove("avito2_user_id").apply()
+        tvAvito2Result.text = "Проверяю кабинет аналитики... ⏳"
+        Thread {
+            val sb = StringBuilder()
+            try {
+                val (tc, tRes) = fetchAvitoToken2()
+                if (tc != 200) {
+                    sb.append("Ключи второго кабинета не приняты (HTTP $tc).\nОтвет сервера: ${tRes.take(180)}")
+                } else {
+                    val token = tRes
+                    sb.append("✅ Ключи второго кабинета приняты\n")
+                    var userId = -1L
+                    try {
+                        val (pc, pRes) = avitoHttp("https://api.avito.ru/core/v1/accounts/self", "GET", token)
+                        if (pc in 200..299) {
+                            val pj = JSONObject(pRes)
+                            userId = pj.optLong("id", -1)
+                            if (userId > 0) prefs().edit().putString("avito2_user_id", userId.toString()).apply()
+                            sb.append("✅ Кабинет: ${pj.optString("name", "?")} (ID $userId)\n")
+                        } else sb.append("— Профиль: HTTP $pc\n")
+                    } catch (e: Exception) { sb.append("— Профиль: ${e.message}\n") }
+
+                    val itemIds = mutableListOf<Long>()
+                    try {
+                        val (ic, iRes) = avitoHttp("https://api.avito.ru/core/v1/items?per_page=100", "GET", token)
+                        if (ic in 200..299) {
+                            val arr = JSONObject(iRes).optJSONArray("resources") ?: JSONObject(iRes).optJSONArray("items")
+                            if (arr != null) {
+                                for (i in 0 until arr.length()) {
+                                    val o = arr.getJSONObject(i)
+                                    val id = o.optLong("id", o.optLong("item_id", -1))
+                                    if (id > 0) itemIds.add(id)
+                                }
+                            }
+                            sb.append("✅ Объявления кабинета: видно ${itemIds.size}\n")
+                        } else sb.append("— Объявления: HTTP $ic\n")
+                    } catch (e: Exception) { sb.append("— Объявления: ${e.message}\n") }
+
+                    if (itemIds.isNotEmpty() && userId > 0) {
+                        try {
+                            val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
+                            val cal = java.util.Calendar.getInstance()
+                            val dateTo = sdf.format(cal.time)
+                            cal.add(java.util.Calendar.DAY_OF_YEAR, -30)
+                            val dateFrom = sdf.format(cal.time)
+                            val idsArr = JSONArray()
+                            for (id in itemIds) idsArr.put(id)
+                            val body = JSONObject().put("itemIds", idsArr).put("dateFrom", dateFrom).put("dateTo", dateTo)
+                            val (sc, sRes) = avitoHttp("https://api.avito.ru/stats/v1/accounts/$userId/items", "POST", token, body.toString())
+                            if (sc in 200..299) {
+                                val s = sumStats(JSONObject(sRes))
+                                sb.append("✅ Статистика кабинета: 30 дней — ${s[0]} просм., ${s[2]} избр., ${s[1]} контактов\n")
+                            } else sb.append("— Статистика: HTTP $sc\n")
+                        } catch (e: Exception) { sb.append("— Статистика: ${e.message}\n") }
+                    }
+
+                    if (userId > 0) {
+                        try {
+                            val (mc, mRes) = avitoHttp("https://api.avito.ru/messenger/v2/accounts/$userId/chats", "GET", token)
+                            if (mc in 200..299) sb.append("✅ Чаты кабинета: видно ${JSONObject(mRes).optJSONArray("chats")?.length() ?: 0}\n")
+                            else sb.append("— Чаты: HTTP $mc\n")
+                        } catch (e: Exception) { sb.append("— Чаты: ${e.message}\n") }
+                    }
+                    sb.append("\nЧестно: поисковых запросов и спроса в категориях в официальном API Авито нет — их не покажет ни один кабинет, аналитику импортируем копипастой в разделе «Аналитика спроса».\nОсновные ключи не тронуты — второй кабинет хранится отдельно.")
+                }
+                mainHandler.post { tvAvito2Result.text = sb.toString() }
+            } catch (e: Exception) {
+                mainHandler.post { tvAvito2Result.text = "Ошибка сети: ${e.message}" }
             }
         }.start()
     }
