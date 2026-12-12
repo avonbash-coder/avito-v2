@@ -114,6 +114,14 @@ class OverlayService : Service() {
     private var lastSoldReport = ""
     private var lastWaitReport = ""
     private var lastStockWarnings: List<String> = emptyList()
+    private lateinit var waitEditBox: LinearLayout
+    private lateinit var etWaitEditName: EditText
+    private lateinit var spWaitEditSize: Spinner
+    private lateinit var etWaitEditBoy: EditText
+    private lateinit var etWaitEditGirl: EditText
+    private lateinit var etWaitEditMsg: EditText
+    private var editingWaitId = -1
+    private var pendingDeleteWaitId = -1
 
     // ══════════ Вкладка Склад ══════════
     private lateinit var incomeBox: LinearLayout
@@ -136,6 +144,9 @@ class OverlayService : Service() {
     private lateinit var spZaiModel: Spinner
     private lateinit var etMinStock: EditText
     private lateinit var tvTestResult: TextView
+    private lateinit var etAvitoClientId: EditText
+    private lateinit var etAvitoClientSecret: EditText
+    private lateinit var tvAvitoResult: TextView
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -222,7 +233,7 @@ class OverlayService : Service() {
             gravity = Gravity.CENTER_VERTICAL
         }
         topBar.addView(TextView(this).apply {
-            text = "Авито Помощник v3"
+            text = "Авито Помощник v3.1"
             setTextColor(Color.WHITE)
             textSize = 16f
             setTypeface(null, Typeface.BOLD)
@@ -488,6 +499,46 @@ class OverlayService : Service() {
         dateFilterBox.addView(makeSmallBtn("ОК", "#6C5CE7", "#FFFFFF") { loadOrdersAndWaitlistAsync() })
         box.addView(dateFilterBox)
 
+        waitEditBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; visibility = View.GONE
+            setBackgroundColor(Color.parseColor("#E8F0FE")); setPadding(14, 12, 14, 14)
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(0, 0, 0, 8) }
+        }
+        waitEditBox.addView(TextView(this).apply { text = "✏️ Изменение записи листа ожидания"; typeface = Typeface.DEFAULT_BOLD })
+        etWaitEditName = makeInput("Имя клиентки", "")
+        waitEditBox.addView(etWaitEditName)
+        spWaitEditSize = Spinner(this).apply {
+            adapter = ArrayAdapter(this@OverlayService, android.R.layout.simple_spinner_dropdown_item, listOf("Размер S", "Размер M", "Размер L"))
+            setBackgroundColor(Color.WHITE)
+        }
+        waitEditBox.addView(spWaitEditSize)
+        val waitQtyRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        waitQtyRow.addView(TextView(this).apply {
+            text = "Ждёт:"; typeface = Typeface.DEFAULT_BOLD
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        etWaitEditBoy = makeInput("Мальчик (шт)", "").apply {
+            inputType = InputType.TYPE_CLASS_NUMBER
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        etWaitEditGirl = makeInput("Девочка (шт)", "").apply {
+            inputType = InputType.TYPE_CLASS_NUMBER
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { setMargins(6, 0, 0, 8) }
+        }
+        waitQtyRow.addView(etWaitEditBoy); waitQtyRow.addView(etWaitEditGirl)
+        waitEditBox.addView(waitQtyRow)
+        etWaitEditMsg = makeMultilineInput("Сообщение клиентки", 2)
+        waitEditBox.addView(etWaitEditMsg)
+        val waitEditBtns = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        waitEditBtns.addView(makeSmallBtn("💾 Сохранить", "#00B894", "#FFFFFF") { saveWaitlistEditAsync() })
+        waitEditBtns.addView(makeSmallBtn("✖ Отмена", "#DFE6E9", "#222222") {
+            editingWaitId = -1
+            waitEditBox.visibility = View.GONE
+            ordersListBox.visibility = View.VISIBLE
+        })
+        waitEditBox.addView(waitEditBtns)
+        box.addView(waitEditBox)
+
         val sumCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.WHITE); setPadding(12, 10, 12, 10)
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(0, 4, 0, 8) }
@@ -601,6 +652,8 @@ class OverlayService : Service() {
                 .putString("zai_key", etZaiKey.text.toString().trim())
                 .putString("zai_model", spZaiModel.selectedItem?.toString() ?: "glm-4.7-flash")
                 .putString("min_stock", (etMinStock.text.toString().toIntOrNull() ?: 5).toString())
+                .putString("avito_client_id", etAvitoClientId.text.toString().trim())
+                .putString("avito_client_secret", etAvitoClientSecret.text.toString().trim())
                 .apply()
             Toast.makeText(this@OverlayService, "Настройки сохранены! ✅", Toast.LENGTH_SHORT).show()
             loadAllDataAsync()
@@ -609,6 +662,14 @@ class OverlayService : Service() {
         tvTestResult = TextView(this).apply { setPadding(0, 8, 0, 8); textSize = 13f }
         box.addView(tvTestResult)
         box.addView(makeSmallBtn("📋 Скопировать текст ошибки", "#DFE6E9", "#222222") { copyToClipboard(tvTestResult.text.toString()) })
+
+        box.addView(TextView(this).apply { text = "🔌 Авито API (официальная интеграция):"; typeface = Typeface.DEFAULT_BOLD; setPadding(0, 18, 0, 4) })
+        etAvitoClientId = addFieldWithPaste("Client ID (с сайта developers.avito.ru):", prefs().getString("avito_client_id", "") ?: "")
+        etAvitoClientSecret = addFieldWithPaste("Client Secret:", prefs().getString("avito_client_secret", "") ?: "", true)
+        box.addView(makeActionBtn("🔌 Проверить связь с Авито", "#0984E3") { testAvitoApiAsync() })
+        tvAvitoResult = TextView(this).apply { setPadding(0, 6, 0, 8); textSize = 12.5f }
+        box.addView(tvAvitoResult)
+        box.addView(makeSmallBtn("📋 Скопировать результат Авито", "#DFE6E9", "#222222") { copyToClipboard(tvAvitoResult.text.toString()) })
         return box
     }
 
@@ -866,6 +927,11 @@ class OverlayService : Service() {
     }
 
     private fun loadOrdersAndWaitlistAsync() {
+        if (::waitEditBox.isInitialized) {
+            editingWaitId = -1
+            waitEditBox.visibility = View.GONE
+            ordersListBox.visibility = View.VISIBLE
+        }
         btnSubSold.setBackgroundColor(if (ordersSubTab == "sold") Color.parseColor("#6C5CE7") else Color.WHITE)
         btnSubSold.setTextColor(if (ordersSubTab == "sold") Color.WHITE else Color.BLACK)
         btnSubWait.setBackgroundColor(if (ordersSubTab == "wait") Color.parseColor("#E17055") else Color.WHITE)
@@ -1016,6 +1082,29 @@ class OverlayService : Service() {
             })
             btnRow.addView(makeSmallBtn("✅ Оформить", "#00B894", "#FFFFFF") { convertWaitlistToOrderAsync(w.getInt("id"), name, sz, b, g) })
             card.addView(btnRow)
+            val waitIdNum = w.getInt("id")
+            val manageRow = LinearLayout(this@OverlayService).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, 4, 0, 0) }
+            manageRow.addView(makeSmallBtn("✏️ Изменить", "#0984E3", "#FFFFFF") { showWaitlistEditForm(w) })
+            val delBtn = makeSmallBtn("🗑 Удалить", "#D63031", "#FFFFFF") { }
+            delBtn.setOnClickListener {
+                if (pendingDeleteWaitId == waitIdNum) {
+                    pendingDeleteWaitId = -1
+                    deleteWaitlistAsync(waitIdNum, name)
+                } else {
+                    pendingDeleteWaitId = waitIdNum
+                    delBtn.text = "🗑 Точно удалить?"
+                    delBtn.setBackgroundColor(Color.parseColor("#E17055"))
+                    mainHandler.postDelayed({
+                        if (pendingDeleteWaitId == waitIdNum) {
+                            pendingDeleteWaitId = -1
+                            delBtn.text = "🗑 Удалить"
+                            delBtn.setBackgroundColor(Color.parseColor("#D63031"))
+                        }
+                    }, 4000)
+                }
+            }
+            manageRow.addView(delBtn)
+            card.addView(manageRow)
             ordersListBox.addView(card)
         }
         lastWaitReport = "Всего ждут привоз — Мальчик: $needB шт, Девочка: $needG шт" +
@@ -1032,6 +1121,59 @@ class OverlayService : Service() {
             mainHandler.post {
                 etClientName.setText(name); selectSize(sz); qtyBoy = b; qtyGirl = g; updateLotCalculations(); switchTab("lot")
                 Toast.makeText(this@OverlayService, "Перенесено в Лот — проверьте доставку и нажмите Списать!", Toast.LENGTH_LONG).show()
+            }
+        }.start()
+    }
+
+    private fun showWaitlistEditForm(w: JSONObject) {
+        editingWaitId = w.getInt("id")
+        etWaitEditName.setText(w.optString("client_name", ""))
+        val sz = w.optString("size_code", "L")
+        val sizes = listOf("S", "M", "L")
+        spWaitEditSize.setSelection(sizes.indexOf(sz).coerceAtLeast(0))
+        etWaitEditBoy.setText(w.optInt("qty_boy", 0).toString())
+        etWaitEditGirl.setText(w.optInt("qty_girl", 0).toString())
+        etWaitEditMsg.setText(w.optString("first_message", ""))
+        waitEditBox.visibility = View.VISIBLE
+        ordersListBox.visibility = View.GONE
+    }
+
+    private fun saveWaitlistEditAsync() {
+        val id = editingWaitId
+        if (id == -1) return
+        val newBoy = etWaitEditBoy.text.toString().toIntOrNull() ?: 0
+        val newGirl = etWaitEditGirl.text.toString().toIntOrNull() ?: 0
+        if (newBoy + newGirl <= 0) {
+            Toast.makeText(this, "Укажите хотя бы 1 шт (М или Д)!", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val sbUrl = (prefs().getString("sb_url", "") ?: "").trim().removeSuffix("/")
+        val sbKey = (prefs().getString("sb_key", "") ?: "").trim()
+        val payload = JSONObject()
+            .put("client_name", etWaitEditName.text.toString().trim().ifEmpty { "Клиентка Авито" })
+            .put("size_code", listOf("S", "M", "L")[spWaitEditSize.selectedItemPosition.coerceIn(0, 2)])
+            .put("qty_boy", newBoy).put("qty_girl", newGirl)
+            .put("first_message", etWaitEditMsg.text.toString().trim())
+        Thread {
+            httpReq("$sbUrl/rest/v1/waitlist?id=eq.$id", sbKey, "PATCH", payload.toString())
+            mainHandler.post {
+                editingWaitId = -1
+                waitEditBox.visibility = View.GONE
+                ordersListBox.visibility = View.VISIBLE
+                Toast.makeText(this@OverlayService, "Запись обновлена! ✅", Toast.LENGTH_SHORT).show()
+                loadOrdersAndWaitlistAsync()
+            }
+        }.start()
+    }
+
+    private fun deleteWaitlistAsync(waitId: Int, name: String) {
+        val sbUrl = (prefs().getString("sb_url", "") ?: "").trim().removeSuffix("/")
+        val sbKey = (prefs().getString("sb_key", "") ?: "").trim()
+        Thread {
+            httpReq("$sbUrl/rest/v1/waitlist?id=eq.$waitId", sbKey, "DELETE")
+            mainHandler.post {
+                Toast.makeText(this@OverlayService, "Запись «$name» удалена 🗑", Toast.LENGTH_SHORT).show()
+                loadOrdersAndWaitlistAsync()
             }
         }.start()
     }
@@ -1251,6 +1393,93 @@ class OverlayService : Service() {
             raw.contains("timeout") -> "🌐 Сервер долго отвечает. Попробуйте ещё раз."
             else -> "⚠️ Ошибка: $raw"
         }
+    }
+
+    private fun avitoHttp(urlStr: String, method: String, token: String? = null, body: String? = null, formBody: Boolean = false): Pair<Int, String> {
+        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+            requestMethod = method
+            if (token != null) setRequestProperty("Authorization", "Bearer $token")
+            setRequestProperty("Content-Type", if (formBody) "application/x-www-form-urlencoded" else "application/json")
+            connectTimeout = 12000; readTimeout = 15000
+            if (body != null) doOutput = true
+        }
+        if (body != null) conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+        val code = conn.responseCode
+        val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+        return code to (stream?.bufferedReader()?.readText() ?: "")
+    }
+
+    private fun testAvitoApiAsync() {
+        val clientId = etAvitoClientId.text.toString().trim()
+        val clientSecret = etAvitoClientSecret.text.toString().trim()
+        if (clientId.isEmpty() || clientSecret.isEmpty()) {
+            tvAvitoResult.text = "Сначала вставьте Client ID и Client Secret (developers.avito.ru → «Мои приложения») и нажмите «💾 Сохранить настройки»."
+            return
+        }
+        prefs().edit().putString("avito_client_id", clientId).putString("avito_client_secret", clientSecret).apply()
+        tvAvitoResult.text = "Проверяю связь с Авито... ⏳"
+        Thread {
+            val sb = StringBuilder()
+            try {
+                val form = "grant_type=client_credentials" +
+                        "&client_id=" + java.net.URLEncoder.encode(clientId, "UTF-8") +
+                        "&client_secret=" + java.net.URLEncoder.encode(clientSecret, "UTF-8")
+                val (tc, tRes) = avitoHttp("https://api.avito.ru/token", "POST", null, form, formBody = true)
+                if (tc !in 200..299) {
+                    sb.append("Ключи не приняты (HTTP $tc).\nПроверьте Client ID и Secret, и что приложение создано на developers.avito.ru.\nОтвет сервера: ${tRes.take(180)}")
+                } else {
+                    val token = JSONObject(tRes).getString("access_token")
+                    sb.append("✅ Ключи приняты — доступ к API есть\n")
+                    var userId = -1L
+                    try {
+                        val (pc, pRes) = avitoHttp("https://api.avito.ru/core/v1/accounts/self", "GET", token)
+                        if (pc in 200..299) {
+                            val pj = JSONObject(pRes)
+                            userId = pj.optLong("id", -1)
+                            sb.append("✅ Профиль: ${pj.optString("name", "?")} (ID $userId)\n")
+                        } else sb.append("— Профиль: HTTP $pc\n")
+                    } catch (e: Exception) { sb.append("— Профиль: ${e.message}\n") }
+                    var firstItemId = -1L; var itemsTotal = -1
+                    try {
+                        val (ic, iRes) = avitoHttp("https://api.avito.ru/core/v1/items", "GET", token)
+                        if (ic in 200..299) {
+                            val ij = JSONObject(iRes)
+                            itemsTotal = ij.optInt("total", -1)
+                            val items = ij.optJSONArray("items") ?: JSONArray()
+                            if (items.length() > 0) firstItemId = items.getJSONObject(0).optLong("item_id", -1)
+                            sb.append("✅ Объявления: доступно${if (itemsTotal >= 0) " (всего $itemsTotal)" else ""}\n")
+                        } else sb.append("— Объявления: HTTP $ic\n")
+                    } catch (e: Exception) { sb.append("— Объявления: ${e.message}\n") }
+                    if (firstItemId > 0 && userId > 0) {
+                        try {
+                            val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
+                            val cal = java.util.Calendar.getInstance()
+                            val dateTo = sdf.format(cal.time)
+                            cal.add(java.util.Calendar.DAY_OF_YEAR, -30)
+                            val dateFrom = sdf.format(cal.time)
+                            val statsBody = JSONObject()
+                                .put("items", JSONArray().put(JSONObject().put("item_id", firstItemId).put("date_from", dateFrom).put("date_to", dateTo)))
+                                .toString()
+                            val (sc, _) = avitoHttp("https://api.avito.ru/stats/v1/accounts/$userId/items/statistics", "POST", token, statsBody)
+                            sb.append(if (sc in 200..299) "✅ Статистика объявлений: доступна\n" else "— Статистика: HTTP $sc\n")
+                        } catch (e: Exception) { sb.append("— Статистика: ${e.message}\n") }
+                    }
+                    if (userId > 0) {
+                        try {
+                            val (mc, mRes) = avitoHttp("https://api.avito.ru/messenger/v3/accounts/$userId/chats?limit=1", "GET", token)
+                            if (mc in 200..299) {
+                                val chats = JSONObject(mRes).optJSONArray("chats") ?: JSONArray()
+                                sb.append("✅ Чаты: ДОСТУПНЫ (видно ${chats.length()}) — можно строить новый чат-режим!\n")
+                            } else sb.append("— Чаты: HTTP $mc${if (mc == 403) " (закрыто на вашем тарифе)" else ""}\n")
+                        } catch (e: Exception) { sb.append("— Чаты: ${e.message}\n") }
+                    }
+                    sb.append("\nПроверка только читает — ничего не меняет.\nПодсказка: 403 = нет на вашем тарифе, 401 = неверные ключи.")
+                }
+                mainHandler.post { tvAvitoResult.text = sb.toString() }
+            } catch (e: Exception) {
+                mainHandler.post { tvAvitoResult.text = "Ошибка сети: ${e.message}" }
+            }
+        }.start()
     }
 
     private fun makeInput(hintText: String, initVal: String, isPass: Boolean = false): EditText {
