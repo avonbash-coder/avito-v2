@@ -17,8 +17,10 @@ import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.Typeface
+import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Environment
@@ -33,11 +35,13 @@ import android.util.Base64
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -76,7 +80,21 @@ class OverlayService : Service() {
         "soon_items", "soon_demand", "soon_stats", "soon_reviews",
         "soon_returns", "soon_texts", "soon_titles", "soon_analysis"
     )
-    private val navBtns = mutableMapOf<String, Button>()
+    // ══════════ WB-оформление: навигация, шрифт, бейдж ══════════
+    private lateinit var topTitle: TextView
+    private lateinit var chatBadge: TextView
+    private val navIconKind = linkedMapOf(
+        "avitems" to "home",
+        "avchats" to "chat",
+        "orders" to "orders",
+        "stock" to "stock",
+        "menu" to "menu"
+    )
+    private val navIconViews = mutableMapOf<String, ImageView>()
+    private var fontRegular: Typeface? = null
+    private var fontSemi: Typeface? = null
+    private var fontBold: Typeface? = null
+    private var fontsReady = false
 
     // ══════════ Данные Supabase ══════════
     private var batchesJson = JSONArray()
@@ -241,12 +259,17 @@ class OverlayService : Service() {
         buildPanelUI()
 
         val panelParams = WindowManager.LayoutParams(
-            (resources.displayMetrics.widthPixels * 0.94).toInt(),
-            (resources.displayMetrics.heightPixels * 0.78).toInt(),
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
             overlayType,
-            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT
-        ).apply { gravity = Gravity.CENTER }
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
 
         wm.addView(panel, panelParams)
         wm.addView(bubble, bubbleParams)
@@ -256,38 +279,36 @@ class OverlayService : Service() {
     private fun prefs() = getSharedPreferences("avito_v2_prefs", Context.MODE_PRIVATE)
 
     private fun buildPanelUI() {
+        loadGolosFonts()
         panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#F2F1F6"))
+            setBackgroundColor(Color.parseColor(PAGE_BG))
             visibility = View.GONE
         }
 
+        val statusBarH = sysDimen("status_bar_height").takeIf { it > 0 } ?: px(30)
         val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            background = GradientDrawable().apply {
-                setColors(intArrayOf(Color.parseColor("#CB11AB"), Color.parseColor("#7D256F")))
-                orientation = GradientDrawable.Orientation.TL_BR
-            }
-            setPadding(24, 16, 24, 16)
+            setBackgroundColor(Color.parseColor(HEADER_PINK))
+            setPadding(px(16), statusBarH + px(10), px(16), px(12))
             gravity = Gravity.CENTER_VERTICAL
         }
-        topBar.addView(TextView(this).apply {
-            text = "Авито Помощник v3.5"
+        topTitle = TextView(this).apply {
+            text = "Главная"
             setTextColor(Color.WHITE)
-            textSize = 16f
-            setTypeface(null, Typeface.BOLD)
+            textSize = 19f
+            typeface = Typeface.DEFAULT_BOLD
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        })
-        topBar.addView(Button(this).apply {
-            text = "☰ Меню"
+        }
+        topBar.addView(topTitle)
+        topBar.addView(TextView(this).apply {
+            text = "✕"
             setTextColor(Color.WHITE)
-            background = roundedBg("#A50E8C", 18)
-            setOnClickListener { showSection("menu") }
-        })
-        topBar.addView(Button(this).apply {
-            text = "Свернуть ✕"
-            setTextColor(Color.WHITE)
-            background = roundedBg("#A50E8C", 18)
+            textSize = 15f
+            gravity = Gravity.CENTER
+            typeface = Typeface.DEFAULT_BOLD
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.parseColor("#780D72")) }
+            layoutParams = LinearLayout.LayoutParams(px(40), px(40))
             setOnClickListener { togglePanel() }
         })
         panel.addView(topBar)
@@ -328,33 +349,17 @@ class OverlayService : Service() {
         panelScroll = scroll
         panel.addView(scroll)
 
+        val navBarH = sysDimen("navigation_bar_height").takeIf { it > 0 } ?: px(24)
         val bottomBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setBackgroundColor(Color.WHITE)
-            setPadding(8, 6, 8, 10)
+            setBackgroundColor(Color.parseColor(PAGE_BG))
+            setPadding(px(10), px(8), px(10), navBarH.coerceAtLeast(px(12)))
+            gravity = Gravity.CENTER_VERTICAL
         }
-        val navNames = linkedMapOf(
-            "avitems" to "📢 Объявления",
-            "avchats" to "💬 Чаты",
-            "orders" to "📦 Заказы",
-            "income" to "💰 Доход",
-            "stock" to "🗄 Склад"
-        )
-        for ((k, name) in navNames) {
-            val b = Button(this).apply {
-                text = name
-                textSize = 10f
-                setPadding(4, 12, 4, 12)
-                setTextColor(Color.parseColor("#2D3436"))
-                background = roundedBg("#FFFFFF", 10)
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-                setOnClickListener { showSection(k) }
-            }
-            navBtns[k] = b
-            bottomBar.addView(b)
-        }
+        for ((k, kind) in navIconKind) bottomBar.addView(buildNavItem(k, kind))
         panel.addView(bottomBar)
         showSection("avitems")
+        normalizePanel()
     }
 
     private fun showSection(key: String) {
@@ -362,10 +367,31 @@ class OverlayService : Service() {
             val v = sections[k] ?: continue
             v.visibility = if (k == key) View.VISIBLE else View.GONE
         }
-        for ((k, b) in navBtns) {
-            b.background = roundedBg(if (k == key) "#CB11AB" else "#FFFFFF", 10)
-            b.setTextColor(if (k == key) Color.WHITE else Color.parseColor("#2D3436"))
+        for ((k, iv) in navIconViews) {
+            iv.setImageDrawable(drawNavIcon(navIconKind[k] ?: "home", k == key))
         }
+        topTitle.text = when (key) {
+            "avitems" -> "Главная"
+            "avchats" -> "Чаты"
+            "orders" -> "Заказы"
+            "income" -> "Доход"
+            "stock" -> "Склад"
+            "menu" -> "Меню"
+            "chat" -> "Резервный ИИ-чат"
+            "lot" -> "Лот"
+            "photo" -> "Фото"
+            "settings" -> "Настройки"
+            "soon_items" -> "Работа с объявлениями"
+            "soon_demand" -> "Аналитика спроса"
+            "soon_stats" -> "Статистика"
+            "soon_reviews" -> "Отзывы"
+            "soon_returns" -> "Возвраты"
+            "soon_texts" -> "Уникализация текстов"
+            "soon_titles" -> "Подбор заголовков"
+            "soon_analysis" -> "Анализ объявлений"
+            else -> "Авито Помощник"
+        }
+        try { panelScroll.scrollTo(0, 0) } catch (_: Exception) {}
         when (key) {
             "stock" -> loadAllDataAsync()
             "orders" -> loadOrdersAndWaitlistAsync()
@@ -373,6 +399,7 @@ class OverlayService : Service() {
             "avitems" -> loadAvitoItemsAsync()
             "income" -> loadIncomeAsync()
         }
+        if (key == "avchats") refreshUnreadBadgeAsync()
     }
 
     private fun switchTab(key: String) {
@@ -382,36 +409,38 @@ class OverlayService : Service() {
     private fun buildMenuSection(): LinearLayout {
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         box.addView(TextView(this).apply {
-            text = "Меню — все разделы"; typeface = Typeface.DEFAULT_BOLD; textSize = 15f; setPadding(0, 2, 0, 8)
+            text = "Все разделы"; textSize = 12.5f; setTextColor(Color.parseColor(TXT_SEC)); setPadding(0, 2, 0, 10)
         })
-        addMenuRow(box, "📢", "Мои объявления — живые данные Авито", "avitems")
-        addMenuRow(box, "🛠", "Работа с объявлениями", "soon_items")
-        addMenuRow(box, "💬", "Сообщения с ИИ — живые чаты", "avchats")
-        addMenuRow(box, "🧾", "Резервный чат ИИ (считать с экрана)", "chat")
-        addMenuRow(box, "📦", "Заказы и заявки", "orders")
-        addMenuRow(box, "⏳", "Лист ожидания", "wait")
-        addMenuRow(box, "📊", "Аналитика спроса", "soon_demand")
-        addMenuRow(box, "📈", "Статистика и уровень сервиса", "soon_stats")
-        addMenuRow(box, "🧮", "Лот — быстрый расчёт заказа", "lot")
-        addMenuRow(box, "⭐", "Отзывы", "soon_reviews")
-        addMenuRow(box, "↩️", "Возвраты", "soon_returns")
-        addMenuRow(box, "💰", "Доход", "income")
-        addMenuRow(box, "🗄", "Склад", "stock")
-        addMenuRow(box, "🖼", "Уникализация фото", "photo")
-        addMenuRow(box, "📝", "Уникализация текстов", "soon_texts")
-        addMenuRow(box, "🎯", "Подбор заголовков", "soon_titles")
-        addMenuRow(box, "🔍", "Анализ объявлений и конкурентов", "soon_analysis")
-        addMenuRow(box, "⚙️", "Настройки", "settings")
+        addMenuRow(box, "📢", "Мои объявления", "Живые данные Авито: просмотры и контакты", "avitems")
+        addMenuRow(box, "🛠", "Работа с объявлениями", "Цены, продвижение, тексты — скоро", "soon_items")
+        addMenuRow(box, "💬", "Сообщения с ИИ", "Живые чаты Авито с черновиком ответа", "avchats")
+        addMenuRow(box, "🧾", "Резервный чат ИИ", "Считать переписку с экрана", "chat")
+        addMenuRow(box, "📦", "Заказы и заявки", "Продажи и лист ожидания", "orders")
+        addMenuRow(box, "⏳", "Лист ожидания", "Кто ждёт привоз", "wait")
+        addMenuRow(box, "📊", "Аналитика спроса", "Вставка запросов и ИИ-выводы — скоро", "soon_demand")
+        addMenuRow(box, "📈", "Статистика и уровень сервиса", "Сводка за 7/30 дней — скоро", "soon_stats")
+        addMenuRow(box, "🧮", "Лот", "Быстрый расчёт заказа", "lot")
+        addMenuRow(box, "⭐", "Отзывы", "Ответы ИИ на отзывы — скоро", "soon_reviews")
+        addMenuRow(box, "↩️", "Возвраты", "Возвраты и отказы — скоро", "soon_returns")
+        addMenuRow(box, "💰", "Доход", "Выручка и чистый доход", "income")
+        addMenuRow(box, "🗄", "Склад", "Остатки по размерам и приход", "stock")
+        addMenuRow(box, "🖼", "Уникализация фото", "Фото перед публикацией", "photo")
+        addMenuRow(box, "📝", "Уникализация текстов", "ИИ перепишет описание — скоро", "soon_texts")
+        addMenuRow(box, "🎯", "Подбор заголовков", "Частотные запросы + ИИ — скоро", "soon_titles")
+        addMenuRow(box, "🔍", "Анализ объявлений", "Твои и конкурентов — скоро", "soon_analysis")
+        addMenuRow(box, "⚙️", "Настройки", "Ключи и проверка связи", "settings")
+        box.addView(TextView(this).apply {
+            text = "Авито Помощник v3.6 — тёмная тема в стиле WB"; textSize = 11f; setTextColor(Color.parseColor(TXT_SEC)); setPadding(0, 14, 0, 0)
+        })
         return box
     }
 
-    private fun addMenuRow(parent: LinearLayout, icon: String, label: String, key: String) {
+    private fun addMenuRow(parent: LinearLayout, icon: String, label: String, sub: String, key: String) {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = roundedBg("#FFFFFF", 14)
-            setPadding(14, 12, 14, 12)
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(0, 0, 0, 8) }
+            setPadding(px(6), px(12), px(6), px(12))
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
             setOnClickListener {
                 if (key == "wait") {
                     ordersSubTab = "wait"
@@ -419,22 +448,35 @@ class OverlayService : Service() {
                 } else showSection(key)
             }
         }
-        row.addView(TextView(this).apply { text = icon; textSize = 16f; setPadding(0, 0, 12, 0) })
-        row.addView(TextView(this).apply {
-            text = label; typeface = Typeface.DEFAULT_BOLD; textSize = 13.5f
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        val tile = TextView(this).apply {
+            text = icon; textSize = 20f; gravity = Gravity.CENTER
+            background = roundedBg(CARD_BG, 14)
+            layoutParams = LinearLayout.LayoutParams(px(46), px(46))
+        }
+        row.addView(tile)
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(px(14), 0, 0, 0) }
+        col.addView(TextView(this).apply {
+            text = label; typeface = Typeface.DEFAULT_BOLD; textSize = 14f
         })
+        col.addView(TextView(this).apply {
+            text = sub; textSize = 11.5f; setTextColor(Color.parseColor(TXT_SEC)); setPadding(0, 2, 0, 0)
+        })
+        row.addView(col, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         if (key.startsWith("soon")) {
             row.addView(TextView(this).apply {
                 text = "скоро"; textSize = 10f; setTextColor(Color.WHITE)
-                background = roundedBg("#BC3D96", 8); setPadding(8, 2, 8, 2)
-                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(0, 0, 8, 0) }
+                background = roundedBg(PURPLE_BTN, 10); setPadding(8, 3, 8, 3)
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(0, 0, px(8), 0) }
             })
         }
         row.addView(TextView(this).apply {
-            text = "›"; textSize = 16f; setTextColor(Color.parseColor("#8D297F")); typeface = Typeface.DEFAULT_BOLD
+            text = "›"; textSize = 18f; setTextColor(Color.parseColor("#6E6E78")); typeface = Typeface.DEFAULT_BOLD
         })
         parent.addView(row)
+        parent.addView(View(this).apply {
+            setBackgroundColor(Color.parseColor(DIVIDER_BG))
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, px(1)).apply { setMargins(px(66), 0, 0, 0) }
+        })
     }
 
     private fun buildSoonSection(title: String, body: String): LinearLayout {
@@ -592,9 +634,11 @@ class OverlayService : Service() {
         listAvChats.visibility = View.VISIBLE
         if (chats.length() == 0) {
             tvAvChatsStatus.text = "Чатов пока нет — как только клиентка напишет, чат появится здесь."
+            updateChatBadge(0)
             return
         }
         tvAvChatsStatus.text = "Последние ${chats.length()} чатов — нажми на чат, чтобы открыть переписку:"
+        var totalUnread = 0
         for (i in 0 until chats.length()) {
             val c = chats.getJSONObject(i)
             val chatId = c.optString("id", "")
@@ -614,6 +658,7 @@ class OverlayService : Service() {
             val lmTime = avFmtTime(lm?.optLong("created", 0) ?: 0)
             val lmText = avMsgContentText(if (lm != null) lm.optJSONObject("content") else null, lmType)
             val unread = c.optJSONObject("counters")?.optInt("unread", 0) ?: 0
+            totalUnread += unread
             val card = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 background = roundedBg("#FFFFFF", 14)
@@ -637,6 +682,8 @@ class OverlayService : Service() {
             })
             listAvChats.addView(card)
         }
+        updateChatBadge(totalUnread)
+        normalizePanel()
     }
 
     private fun openAvChatAsync(chatId: String, title: String, keepStatus: Boolean = false) {
@@ -680,7 +727,7 @@ class OverlayService : Service() {
                 list.sortBy { it.optLong("created", 0) }
                 val sorted = JSONArray()
                 for (m in list) sorted.put(m)
-                mainHandler.post { renderAvMessages(sorted) }
+                mainHandler.post { renderAvMessages(sorted); normalizePanel() }
             } catch (e: Exception) {
                 mainHandler.post { tvAvSendStatus.text = "Ошибка сети: ${e.message}" }
             }
@@ -865,6 +912,7 @@ class OverlayService : Service() {
                 val (rc, _) = avitoHttp("https://api.avito.ru/messenger/v1/accounts/$userId/chats/$chatId/read", "POST", token, "{}")
                 mainHandler.post {
                     tvAvSendStatus.text = if (rc in 200..299) "👁 Чат отмечен прочитанным" else "Не получилось: HTTP $rc"
+                    if (rc in 200..299) refreshUnreadBadgeAsync()
                 }
             } catch (e: Exception) {
                 mainHandler.post { tvAvSendStatus.text = "Ошибка сети: ${e.message}" }
@@ -998,7 +1046,7 @@ class OverlayService : Service() {
                     }
                 }
                 if (items.isEmpty()) {
-                    mainHandler.post { renderAvItems(emptyList(), emptyMap(), false) }
+                    mainHandler.post { renderAvItems(emptyList(), emptyMap(), false); normalizePanel() }
                     return@Thread
                 }
                 val ids = items.map { it.id }
@@ -1045,6 +1093,7 @@ class OverlayService : Service() {
                 val statsOk = lastSc in 200..299
                 mainHandler.post {
                     renderAvItems(items, perItem, statsOk)
+                    normalizePanel()
                     if (!statsOk) tvAvItemsStatus.text = "Объявления получены, но статистика не пришла (HTTP $lastSc).$statsHint"
                 }
             } catch (e: Exception) {
@@ -1137,7 +1186,7 @@ class OverlayService : Service() {
         val coinBg = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = px(16).toFloat()
-            setColors(intArrayOf(Color.parseColor("#00B894"), Color.parseColor("#00CEC9")))
+            setColors(intArrayOf(Color.parseColor("#A021F4"), Color.parseColor("#E80DF2")))
             orientation = GradientDrawable.Orientation.TL_BR
         }
         plate.addView(TextView(this).apply {
@@ -1169,6 +1218,7 @@ class OverlayService : Service() {
             btnIncMonth.background = roundedBg(if (incomeMode == "month") "#CB11AB" else "#FFFFFF", 12, "#E7DFEE")
             btnIncMonth.setTextColor(if (incomeMode == "month") Color.WHITE else Color.BLACK)
             tvIncomeSub.text = if (incomeMode == "month") "за этот месяц" else "за всё время"
+            normalizePanel()
         }
         val sbUrl = (prefs().getString("sb_url", "") ?: "").trim().removeSuffix("/")
         val sbKey = (prefs().getString("sb_key", "") ?: "").trim()
@@ -1182,7 +1232,7 @@ class OverlayService : Service() {
             try {
                 val (c, res) = httpReq("$sbUrl/rest/v1/orders?select=*&order=id.desc&limit=300", sbKey)
                 val arr = if (c in 200..299) JSONArray(res) else JSONArray()
-                mainHandler.post { renderIncome(arr) }
+                mainHandler.post { renderIncome(arr); normalizePanel() }
             } catch (e: Exception) {
                 mainHandler.post { tvIncomeBreakdown.text = "Ошибка сети: ${e.message}" }
             }
@@ -1283,7 +1333,7 @@ class OverlayService : Service() {
         box.addView(etClientCity)
 
         spDelivery = Spinner(this).apply {
-            adapter = ArrayAdapter(this@OverlayService, android.R.layout.simple_spinner_dropdown_item, listOf("Авито Доставка", "Яндекс Доставка", "5Post", "Почта России", "СДЭК", "DPD"))
+            adapter = wbSpinnerAdapter(listOf("Авито Доставка", "Яндекс Доставка", "5Post", "Почта России", "СДЭК", "DPD"))
             background = roundedBg("#FFFFFF", 12, "#E7DFEE")
         }
         box.addView(spDelivery)
@@ -1332,6 +1382,7 @@ class OverlayService : Service() {
             b.setTextColor(if (k == sz) Color.WHITE else Color.parseColor("#222222"))
         }
         updateLotCalculations()
+        normalizePanel()
     }
 
     private fun updateLotCalculations() {
@@ -1404,7 +1455,7 @@ class OverlayService : Service() {
         etWaitEditName = makeInput("Имя клиентки", "")
         waitEditBox.addView(etWaitEditName)
         spWaitEditSize = Spinner(this).apply {
-            adapter = ArrayAdapter(this@OverlayService, android.R.layout.simple_spinner_dropdown_item, listOf("Размер S", "Размер M", "Размер L"))
+            adapter = wbSpinnerAdapter(listOf("Размер S", "Размер M", "Размер L"))
             background = roundedBg("#FFFFFF", 12, "#E7DFEE")
         }
         waitEditBox.addView(spWaitEditSize)
@@ -1473,7 +1524,7 @@ class OverlayService : Service() {
             text = "Оформить приход новой партии:"; typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.parseColor("#00B894"))
         })
         val incSizeSpinner = Spinner(this).apply {
-            adapter = ArrayAdapter(this@OverlayService, android.R.layout.simple_spinner_dropdown_item, listOf("Размер L", "Размер M", "Размер S"))
+            adapter = wbSpinnerAdapter(listOf("Размер L", "Размер M", "Размер S"))
             onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
                 override fun onItemSelected(p0: AdapterView<*>?, p1: View?, pos: Int, p3: Long) {
                     incomeSize = listOf("L", "M", "S")[pos]
@@ -1530,7 +1581,7 @@ class OverlayService : Service() {
         etZaiKey = addFieldWithPaste("Z.ai API Key:", prefs().getString("zai_key", "") ?: "", true)
 
         spZaiModel = Spinner(this).apply { background = roundedBg("#FFFFFF", 12, "#E7DFEE"); setPadding(16, 16, 16, 16) }
-        spZaiModel.adapter = ArrayAdapter(this@OverlayService, android.R.layout.simple_spinner_dropdown_item, availableModels)
+        spZaiModel.adapter = wbSpinnerAdapter(availableModels)
         val savedM = prefs().getString("zai_model", "glm-4.7-flash") ?: "glm-4.7-flash"
         val idx = availableModels.indexOf(savedM)
         if (idx >= 0) spZaiModel.setSelection(idx)
@@ -1582,7 +1633,7 @@ class OverlayService : Service() {
         box.addView(makeSmallBtn("📋 Скопировать результат проверки", "#F1F1F5", "#222222") { copyToClipboard(tvAvito2Result.text.toString()) })
 
         box.addView(TextView(this).apply {
-            text = "🧭 Все разделы — кнопка «☰ Меню» в шапке. Внизу: Объявления · Чаты · Заказы · Доход · Склад."
+            text = "🧭 Все разделы — вкладка «Меню» внизу. Внизу: Главная · Чаты · Заказы · Склад · Меню."
             textSize = 11.5f; setTextColor(Color.parseColor("#8D297F")); setPadding(0, 6, 0, 8)
         })
 
@@ -1656,7 +1707,7 @@ class OverlayService : Service() {
                         }
                     }
                 } catch (_: Exception) {}
-                mainHandler.post { renderStockUI() }
+                mainHandler.post { renderStockUI(); normalizePanel() }
             } catch (_: Exception) {}
         }.start()
     }
@@ -1856,6 +1907,7 @@ class OverlayService : Service() {
         btnSubSold.setTextColor(if (ordersSubTab == "sold") Color.WHITE else Color.BLACK)
         btnSubWait.background = roundedBg(if (ordersSubTab == "wait") "#E17055" else "#FFFFFF", 12, "#E7DFEE")
         btnSubWait.setTextColor(if (ordersSubTab == "wait") Color.WHITE else Color.BLACK)
+        normalizePanel()
         val sbUrl = (prefs().getString("sb_url", "") ?: "").trim().removeSuffix("/")
         val sbKey = (prefs().getString("sb_key", "") ?: "").trim()
         Thread {
@@ -1870,10 +1922,10 @@ class OverlayService : Service() {
                 } catch (_: Exception) { lastStockWarnings = emptyList() }
                 if (ordersSubTab == "sold") {
                     val (c, res) = httpReq("$sbUrl/rest/v1/orders?select=*&order=id.desc", sbKey)
-                    mainHandler.post { renderSoldOrders(if (c in 200..299) JSONArray(res) else JSONArray()) }
+                    mainHandler.post { renderSoldOrders(if (c in 200..299) JSONArray(res) else JSONArray()); normalizePanel() }
                 } else {
                     val (c, res) = httpReq("$sbUrl/rest/v1/waitlist?select=*&order=id.desc", sbKey)
-                    mainHandler.post { renderWaitlist(if (c in 200..299) JSONArray(res) else JSONArray()) }
+                    mainHandler.post { renderWaitlist(if (c in 200..299) JSONArray(res) else JSONArray()); normalizePanel() }
                 }
             } catch (_: Exception) {}
         }.start()
@@ -2663,19 +2715,258 @@ class OverlayService : Service() {
         }.start()
     }
 
+    // ══════════ WB-тема: константы, шрифт, иконки, бейдж ══════════
+
+    private val HEADER_PINK = "#E80DF2"
+    private val PAGE_BG = "#0F0F10"
+    private val CARD_BG = "#1A1A1E"
+    private val CHIP_BG = "#26262B"
+    private val PURPLE_BTN = "#A021F4"
+    private val BADGE_RED = "#F3004D"
+    private val DIVIDER_BG = "#232329"
+    private val TXT_MAIN = "#F1F0F5"
+    private val TXT_SEC = "#9E9EA9"
+    private val VIOLET_TXT = "#C9A6FF"
+
+    private val keepTextColors = hashSetOf(
+        Color.WHITE, Color.GRAY, Color.RED,
+        Color.parseColor("#CB11AB"), Color.parseColor("#E17055"),
+        Color.parseColor("#0984E3"), Color.parseColor("#FF7675"),
+        Color.parseColor(VIOLET_TXT), Color.parseColor(TXT_MAIN),
+        Color.parseColor("#C7C7D1")
+    )
+
+    private fun loadGolosFonts() {
+        if (fontsReady) return
+        Thread {
+            val reg = golosFile(
+                "GolosText-Regular.ttf",
+                "https://fonts.gstatic.com/s/golostext/v7/q5uXsoe9Lv5t7Meb31EcOR9UdVTNs822plVRRQ5c.ttf"
+            )
+            val semi = golosFile(
+                "GolosText-SemiBold.ttf",
+                "https://fonts.gstatic.com/s/golostext/v7/q5uXsoe9Lv5t7Meb31EcOR9UdVTNs822plWPQg5c.ttf"
+            )
+            if (reg != null && semi != null) {
+                try {
+                    fontRegular = Typeface.createFromFile(reg)
+                    fontSemi = Typeface.createFromFile(semi)
+                    fontsReady = true
+                    mainHandler.post { normalizePanel() }
+                } catch (_: Exception) {}
+            }
+        }.start()
+    }
+
+    private fun golosFile(name: String, url: String): java.io.File? = try {
+        val f = java.io.File(filesDir, name)
+        if (!f.exists() || f.length() < 1000L) {
+            val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 12000
+                readTimeout = 20000
+            }
+            conn.inputStream.use { inp -> f.outputStream().use { inp.copyTo(it) } }
+        }
+        if (f.length() > 1000L) f else null
+    } catch (_: Exception) { null }
+
+    private fun sysDimen(name: String): Int = try {
+        val id = resources.getIdentifier(name, "dimen", "android")
+        if (id > 0) resources.getDimensionPixelSize(id) else 0
+    } catch (_: Exception) { 0 }
+
+    private fun luminanceOf(c: Int): Double =
+        (0.299 * Color.red(c) + 0.587 * Color.green(c) + 0.114 * Color.blue(c)) / 255.0
+
+    private fun normalizePanel() {
+        if (::panel.isInitialized) normalizeTextColors(panel)
+    }
+
+    private fun normalizeTextColors(root: View) {
+        if (root is TextView) {
+            try {
+                val c = root.textColors.defaultColor
+                val mapped = when {
+                    c == Color.parseColor("#00B894") || c == Color.parseColor("#8D297F") -> Color.parseColor(VIOLET_TXT)
+                    c == Color.DKGRAY -> Color.parseColor("#C7C7D1")
+                    keepTextColors.contains(c) -> c
+                    luminanceOf(c) < 0.45 -> Color.parseColor(TXT_MAIN)
+                    else -> c
+                }
+                if (mapped != c) root.setTextColor(mapped)
+                val tf = root.typeface
+                if (tf != null && tf.isBold) {
+                    (fontSemi ?: fontBold)?.let { root.typeface = it }
+                } else {
+                    fontRegular?.let { root.typeface = it }
+                }
+            } catch (_: Exception) {}
+        }
+        if (root is ViewGroup) {
+            for (i in 0 until root.childCount) normalizeTextColors(root.getChildAt(i))
+        }
+    }
+
+    private fun drawNavIcon(kind: String, active: Boolean): BitmapDrawable {
+        val color = if (active) Color.WHITE else Color.parseColor("#7A7A85")
+        val s = px(26)
+        val bmp = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        val p = Paint().apply {
+            this.color = color
+            style = Paint.Style.STROKE
+            strokeWidth = px(2).toFloat()
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+            isAntiAlias = true
+        }
+        fun f(v: Float): Float = v * s / 26f
+        val path = Path()
+        when (kind) {
+            "home" -> {
+                path.moveTo(f(3f), f(12f)); path.lineTo(f(13f), f(4f)); path.lineTo(f(23f), f(12f))
+                c.drawPath(path, p)
+                path.reset()
+                path.moveTo(f(6f), f(11f)); path.lineTo(f(6f), f(22f)); path.lineTo(f(20f), f(22f)); path.lineTo(f(20f), f(11f))
+                c.drawPath(path, p)
+                path.reset()
+                path.moveTo(f(11f), f(22f)); path.lineTo(f(11f), f(16f)); path.lineTo(f(15f), f(16f)); path.lineTo(f(15f), f(22f))
+                c.drawPath(path, p)
+            }
+            "chat" -> {
+                c.drawRoundRect(f(3f), f(4f), f(23f), f(18f), f(5f), f(5f), p)
+                path.reset()
+                path.moveTo(f(8f), f(18f)); path.lineTo(f(7f), f(22f)); path.lineTo(f(12f), f(18f))
+                c.drawPath(path, p)
+                val dotPaint = Paint(p).apply { style = Paint.Style.FILL }
+                for (dx in listOf(9f, 13f, 17f)) c.drawCircle(f(dx), f(11f), f(1.2f), dotPaint)
+            }
+            "orders" -> {
+                c.drawRoundRect(f(4f), f(7f), f(22f), f(22f), f(3f), f(3f), p)
+                c.drawLine(f(4f), f(12f), f(22f), f(12f), p)
+                c.drawLine(f(13f), f(7f), f(13f), f(12f), p)
+            }
+            "stock" -> {
+                c.drawRoundRect(f(4f), f(10f), f(22f), f(13.5f), f(2f), f(2f), p)
+                c.drawRoundRect(f(4f), f(16f), f(22f), f(22f), f(3f), f(3f), p)
+                c.drawLine(f(10f), f(19f), f(16f), f(19f), p)
+            }
+            else -> {
+                c.drawLine(f(4f), f(7f), f(22f), f(7f), p)
+                c.drawLine(f(4f), f(13f), f(22f), f(13f), p)
+                c.drawLine(f(4f), f(19f), f(16f), f(19f), p)
+            }
+        }
+        return BitmapDrawable(resources, bmp)
+    }
+
+    private fun buildNavItem(key: String, kind: String): FrameLayout {
+        val frame = FrameLayout(this)
+        val iv = ImageView(this).apply {
+            setImageDrawable(drawNavIcon(kind, false))
+            layoutParams = FrameLayout.LayoutParams(px(26), px(26), Gravity.CENTER)
+        }
+        navIconViews[key] = iv
+        frame.addView(iv)
+        val badge = TextView(this).apply {
+            text = "0"
+            setTextColor(Color.WHITE)
+            textSize = 9.5f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.parseColor(BADGE_RED)) }
+            minWidth = px(17)
+            visibility = View.GONE
+            layoutParams = FrameLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, px(17), Gravity.TOP or Gravity.END).apply { setMargins(0, 0, px(-2), 0) }
+        }
+        if (key == "avchats") chatBadge = badge
+        frame.addView(badge)
+        frame.setPadding(0, px(6), 0, px(6))
+        frame.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        frame.setOnClickListener { showSection(key) }
+        return frame
+    }
+
+    private fun updateChatBadge(n: Int) {
+        if (!::chatBadge.isInitialized) return
+        if (n > 0) {
+            chatBadge.text = if (n > 99) "99+" else n.toString()
+            chatBadge.visibility = View.VISIBLE
+        } else {
+            chatBadge.visibility = View.GONE
+        }
+    }
+
+    private fun refreshUnreadBadgeAsync() {
+        Thread {
+            try {
+                val (tc, tRes) = fetchAvitoToken()
+                if (tc != 200) return@Thread
+                val token = tRes
+                val userId = getAvitoUserIdSync(token) ?: return@Thread
+                val (cc, cRes) = avitoHttp(
+                    "https://api.avito.ru/messenger/v2/accounts/$userId/chats?unread_only=true&limit=100&chat_types=u2i,u2u",
+                    "GET", token
+                )
+                if (cc !in 200..299) return@Thread
+                val chats = JSONObject(cRes).optJSONArray("chats") ?: JSONArray()
+                var cnt = 0
+                for (i in 0 until chats.length()) {
+                    cnt += chats.getJSONObject(i).optJSONObject("counters")?.optInt("unread", 0) ?: 1
+                }
+                if (cnt == 0) cnt = chats.length()
+                val finalCount = cnt
+                mainHandler.post { updateChatBadge(finalCount) }
+            } catch (_: Exception) {}
+        }.start()
+    }
+
+    private fun wbSpinnerAdapter(items: List<String>): ArrayAdapter<String> {
+        return object : ArrayAdapter<String>(this, android.R.layout.simple_spinner_item, items) {
+            override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+                val v = super.getView(position, convertView, parent) as TextView
+                v.setTextColor(Color.parseColor(TXT_MAIN))
+                return v
+            }
+            override fun getDropDownView(position: Int, convertView: View?, parent: ViewGroup): View {
+                val v = super.getDropDownView(position, convertView, parent) as TextView
+                v.setTextColor(Color.parseColor(TXT_MAIN))
+                v.setBackgroundColor(Color.parseColor(CARD_BG))
+                return v
+            }
+        }
+    }
+
     private fun px(dpVal: Int): Int = (dpVal * resources.displayMetrics.density).toInt()
+
+    private fun wbSurface(hex: String): String = when (hex.uppercase(Locale.ROOT)) {
+        "#FFFFFF" -> CARD_BG
+        "#F1F1F5" -> CHIP_BG
+        "#F6DCF6" -> "#33203B"
+        "#F7E8F7" -> "#2B2233"
+        "#FFEAA7" -> "#332B12"
+        "#FFF8E1" -> "#2E2710"
+        "#FDCB6E" -> "#4A3A12"
+        "#FAB1A0" -> "#6B3A34"
+        "#00B894" -> PURPLE_BTN
+        "#8D297F" -> PURPLE_BTN
+        "#BC3D96" -> PURPLE_BTN
+        "#B2BEC3" -> "#3A3A44"
+        "#E7DFEE" -> DIVIDER_BG
+        else -> hex
+    }
 
     private fun roundedBg(hex: String, radiusDp: Int = 12, strokeHex: String? = null): GradientDrawable {
         return GradientDrawable().apply {
-            setColor(Color.parseColor(hex))
+            setColor(Color.parseColor(wbSurface(hex)))
             cornerRadius = px(radiusDp).toFloat()
-            if (strokeHex != null) setStroke(px(1), Color.parseColor(strokeHex))
+            if (strokeHex != null) setStroke(px(1), Color.parseColor(wbSurface(strokeHex)))
         }
     }
 
     private fun makeInput(hintText: String, initVal: String, isPass: Boolean = false): EditText {
         return EditText(this).apply {
-            hint = hintText; setText(initVal); background = roundedBg("#FFFFFF", 12, "#E7DFEE"); setPadding(14, 12, 14, 12); textSize = 13f
+            hint = hintText; setText(initVal); setTextColor(Color.parseColor(TXT_MAIN)); setHintTextColor(Color.parseColor("#8A8A94")); background = roundedBg("#FFFFFF", 12, "#E7DFEE"); setPadding(14, 12, 14, 12); textSize = 13f
             if (isPass) inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(0, 4, 0, 8) }
         }
@@ -2683,7 +2974,7 @@ class OverlayService : Service() {
 
     private fun makeMultilineInput(hintText: String, lines: Int): EditText {
         return EditText(this).apply {
-            hint = hintText; minLines = lines; gravity = Gravity.TOP or Gravity.START; background = roundedBg("#FFFFFF", 12, "#E7DFEE"); setPadding(14, 12, 14, 12); textSize = 13f
+            hint = hintText; minLines = lines; gravity = Gravity.TOP or Gravity.START; setTextColor(Color.parseColor(TXT_MAIN)); setHintTextColor(Color.parseColor("#8A8A94")); background = roundedBg("#FFFFFF", 12, "#E7DFEE"); setPadding(14, 12, 14, 12); textSize = 13f
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(0, 4, 0, 8) }
         }
     }
@@ -2691,7 +2982,7 @@ class OverlayService : Service() {
     private fun makeActionBtn(label: String, bgHex: String, onClick: () -> Unit): TextView {
         return TextView(this).apply {
             text = label; setTextColor(Color.WHITE); typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER
-            background = roundedBg(bgHex, 14); setPadding(16, 18, 16, 18)
+            background = roundedBg(bgHex, 22); setPadding(16, 18, 16, 18)
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(0, 4, 0, 8) }
             setOnClickListener { onClick() }
         }
@@ -2700,7 +2991,7 @@ class OverlayService : Service() {
     private fun makeSmallBtn(label: String, bgHex: String, fgHex: String, onClick: () -> Unit): TextView {
         return TextView(this).apply {
             text = label; setTextColor(Color.parseColor(fgHex)); typeface = Typeface.DEFAULT_BOLD; textSize = 12f
-            background = roundedBg(bgHex, 10); setPadding(14, 10, 14, 10)
+            background = roundedBg(bgHex, 16); setPadding(14, 10, 14, 10)
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(4, 0, 4, 0) }
             setOnClickListener { onClick() }
         }
@@ -2807,6 +3098,7 @@ class OverlayService : Service() {
             val txt = ScreenReaderService.grabAvitoChatText()
             if (txt.isNotEmpty()) { etChatInput.setText(txt); autoFillClientFromScreen(txt) }
             panel.visibility = View.VISIBLE
+            refreshUnreadBadgeAsync()
         } else {
             panel.visibility = View.GONE
         }
