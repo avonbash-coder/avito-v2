@@ -247,7 +247,7 @@ class OverlayService : Service() {
             gravity = Gravity.CENTER_VERTICAL
         }
         topBar.addView(TextView(this).apply {
-            text = "Авито Помощник v3.3"
+            text = "Авито Помощник v3.3.1"
             setTextColor(Color.WHITE)
             textSize = 16f
             setTypeface(null, Typeface.BOLD)
@@ -572,18 +572,18 @@ class OverlayService : Service() {
             val m = msgs.getJSONObject(i)
             val dir = m.optString("direction", "in")
             val type = m.optString("type", "text")
-            val text = avMsgContentText(m.optJSONObject("content"), type)
+            val msgText = avMsgContentText(m.optJSONObject("content"), type)
             val time = avFmtTime(m.optLong("created", 0))
             if (type == "system") {
                 boxAvMsgs.addView(TextView(this).apply {
-                    text = "⚙️ $time — $text"
+                    text = "⚙️ $time — $msgText"
                     textSize = 11f; gravity = Gravity.CENTER; setTextColor(Color.GRAY); setPadding(0, 4, 0, 4)
                 })
                 continue
             }
             val isMine = dir == "out"
             boxAvMsgs.addView(TextView(this).apply {
-                text = (if (isMine) "🛍 " else "🙋 ") + time + "\n" + text
+                text = (if (isMine) "🛍 " else "🙋 ") + time + "\n" + msgText
                 textSize = 13f
                 setPadding(14, 10, 14, 10)
                 setBackgroundColor(if (isMine) Color.parseColor("#D1F2EB") else Color.WHITE)
