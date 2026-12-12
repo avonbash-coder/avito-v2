@@ -147,6 +147,7 @@ class OverlayService : Service() {
     private lateinit var etAvitoClientId: EditText
     private lateinit var etAvitoClientSecret: EditText
     private lateinit var tvAvitoResult: TextView
+    private lateinit var tvAvitoStats: TextView
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -233,7 +234,7 @@ class OverlayService : Service() {
             gravity = Gravity.CENTER_VERTICAL
         }
         topBar.addView(TextView(this).apply {
-            text = "Авито Помощник v3.1"
+            text = "Авито Помощник v3.2"
             setTextColor(Color.WHITE)
             textSize = 16f
             setTypeface(null, Typeface.BOLD)
@@ -670,6 +671,11 @@ class OverlayService : Service() {
         tvAvitoResult = TextView(this).apply { setPadding(0, 6, 0, 8); textSize = 12.5f }
         box.addView(tvAvitoResult)
         box.addView(makeSmallBtn("📋 Скопировать результат Авито", "#DFE6E9", "#222222") { copyToClipboard(tvAvitoResult.text.toString()) })
+
+        box.addView(makeActionBtn("📈 Популярность объявлений (30 дней)", "#00CEC9") { loadAvitoPopularityAsync() })
+        tvAvitoStats = TextView(this).apply { setPadding(0, 6, 0, 8); textSize = 12.5f }
+        box.addView(tvAvitoStats)
+        box.addView(makeSmallBtn("📋 Скопировать популярность", "#DFE6E9", "#222222") { copyToClipboard(tvAvitoStats.text.toString()) })
         return box
     }
 
@@ -1409,11 +1415,42 @@ class OverlayService : Service() {
         return code to (stream?.bufferedReader()?.readText() ?: "")
     }
 
+    private fun fetchAvitoToken(): Pair<Int, String> {
+        val clientId = prefs().getString("avito_client_id", "") ?: ""
+        val clientSecret = prefs().getString("avito_client_secret", "") ?: ""
+        if (clientId.isEmpty() || clientSecret.isEmpty()) return 0 to "нет ключей в настройках"
+        val form = "grant_type=client_credentials" +
+                "&client_id=" + java.net.URLEncoder.encode(clientId, "UTF-8") +
+                "&client_secret=" + java.net.URLEncoder.encode(clientSecret, "UTF-8")
+        val (tc, tRes) = avitoHttp("https://api.avito.ru/token", "POST", null, form, formBody = true)
+        if (tc in 200..299) return 200 to JSONObject(tRes).getString("access_token")
+        return tc to tRes
+    }
+
+    private fun sumStats(root: JSONObject): IntArray {
+        var v = 0; var c = 0; var f = 0
+        try {
+            val items = root.optJSONObject("result")?.optJSONArray("items") ?: root.optJSONArray("items")
+            if (items != null) {
+                for (i in 0 until items.length()) {
+                    val st = items.getJSONObject(i).optJSONArray("stats") ?: continue
+                    for (j in 0 until st.length()) {
+                        val d = st.getJSONObject(j)
+                        v += d.optInt("uniqViews", d.optInt("views", 0))
+                        c += d.optInt("uniqContacts", d.optInt("contacts", 0))
+                        f += d.optInt("uniqFavorites", d.optInt("favorites", 0))
+                    }
+                }
+            }
+        } catch (_: Exception) {}
+        return intArrayOf(v, c, f)
+    }
+
     private fun testAvitoApiAsync() {
         val clientId = etAvitoClientId.text.toString().trim()
         val clientSecret = etAvitoClientSecret.text.toString().trim()
         if (clientId.isEmpty() || clientSecret.isEmpty()) {
-            tvAvitoResult.text = "Сначала вставьте Client ID и Client Secret (developers.avito.ru → «Мои приложения») и нажмите «💾 Сохранить настройки»."
+            tvAvitoResult.text = "Сначала вставьте Client ID и Client Secret (developers.avito.ru → «Мои приложения») и нажмите «Проверить связь с Авито»."
             return
         }
         prefs().edit().putString("avito_client_id", clientId).putString("avito_client_secret", clientSecret).apply()
@@ -1421,14 +1458,11 @@ class OverlayService : Service() {
         Thread {
             val sb = StringBuilder()
             try {
-                val form = "grant_type=client_credentials" +
-                        "&client_id=" + java.net.URLEncoder.encode(clientId, "UTF-8") +
-                        "&client_secret=" + java.net.URLEncoder.encode(clientSecret, "UTF-8")
-                val (tc, tRes) = avitoHttp("https://api.avito.ru/token", "POST", null, form, formBody = true)
-                if (tc !in 200..299) {
+                val (tc, tRes) = fetchAvitoToken()
+                if (tc != 200) {
                     sb.append("Ключи не приняты (HTTP $tc).\nПроверьте Client ID и Secret, и что приложение создано на developers.avito.ru.\nОтвет сервера: ${tRes.take(180)}")
                 } else {
-                    val token = JSONObject(tRes).getString("access_token")
+                    val token = tRes
                     sb.append("✅ Ключи приняты — доступ к API есть\n")
                     var userId = -1L
                     try {
@@ -1439,18 +1473,29 @@ class OverlayService : Service() {
                             sb.append("✅ Профиль: ${pj.optString("name", "?")} (ID $userId)\n")
                         } else sb.append("— Профиль: HTTP $pc\n")
                     } catch (e: Exception) { sb.append("— Профиль: ${e.message}\n") }
-                    var firstItemId = -1L; var itemsTotal = -1
+
+                    val itemIds = mutableListOf<Long>()
                     try {
-                        val (ic, iRes) = avitoHttp("https://api.avito.ru/core/v1/items", "GET", token)
+                        val (ic, iRes) = avitoHttp("https://api.avito.ru/core/v1/items?per_page=100", "GET", token)
                         if (ic in 200..299) {
                             val ij = JSONObject(iRes)
-                            itemsTotal = ij.optInt("total", -1)
-                            val items = ij.optJSONArray("items") ?: JSONArray()
-                            if (items.length() > 0) firstItemId = items.getJSONObject(0).optLong("item_id", -1)
-                            sb.append("✅ Объявления: доступно${if (itemsTotal >= 0) " (всего $itemsTotal)" else ""}\n")
+                            val arr = ij.optJSONArray("resources") ?: ij.optJSONArray("items")
+                            if (arr != null) {
+                                for (i in 0 until arr.length()) {
+                                    val o = arr.getJSONObject(i)
+                                    val id = o.optLong("id", o.optLong("item_id", -1))
+                                    if (id > 0) itemIds.add(id)
+                                }
+                            }
+                            sb.append("✅ Объявления: доступно (видно ${itemIds.size})\n")
+                            if (itemIds.isEmpty() && arr != null && arr.length() > 0) {
+                                val keys = arr.getJSONObject(0).keys().asSequence().take(8).joinToString(", ")
+                                sb.append("   Не нашли id в ответе, ключи первого объявления: $keys\n")
+                            }
                         } else sb.append("— Объявления: HTTP $ic\n")
                     } catch (e: Exception) { sb.append("— Объявления: ${e.message}\n") }
-                    if (firstItemId > 0 && userId > 0) {
+
+                    if (itemIds.isNotEmpty() && userId > 0) {
                         try {
                             val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
                             val cal = java.util.Calendar.getInstance()
@@ -1458,19 +1503,37 @@ class OverlayService : Service() {
                             cal.add(java.util.Calendar.DAY_OF_YEAR, -30)
                             val dateFrom = sdf.format(cal.time)
                             val statsBody = JSONObject()
-                                .put("items", JSONArray().put(JSONObject().put("item_id", firstItemId).put("date_from", dateFrom).put("date_to", dateTo)))
-                                .toString()
-                            val (sc, _) = avitoHttp("https://api.avito.ru/stats/v1/accounts/$userId/items/statistics", "POST", token, statsBody)
-                            sb.append(if (sc in 200..299) "✅ Статистика объявлений: доступна\n" else "— Статистика: HTTP $sc\n")
+                                .put("itemIds", JSONArray().put(itemIds[0]))
+                                .put("dateFrom", dateFrom)
+                                .put("dateTo", dateTo)
+                            val (sc, sRes) = avitoHttp("https://api.avito.ru/stats/v1/accounts/$userId/items", "POST", token, statsBody.toString())
+                            if (sc in 200..299) {
+                                val s = sumStats(JSONObject(sRes))
+                                sb.append("✅ Статистика: доступна — за 30 дней: ${s[0]} просм., ${s[2]} избр., ${s[1]} контактов\n")
+                            } else sb.append("— Статистика: HTTP $sc${if (sc == 403) " (нет на вашем тарифе)" else ""}\n")
                         } catch (e: Exception) { sb.append("— Статистика: ${e.message}\n") }
                     }
+
                     if (userId > 0) {
                         try {
-                            val (mc, mRes) = avitoHttp("https://api.avito.ru/messenger/v3/accounts/$userId/chats?limit=1", "GET", token)
+                            val (mc, mRes) = avitoHttp("https://api.avito.ru/messenger/v2/accounts/$userId/chats", "GET", token)
                             if (mc in 200..299) {
                                 val chats = JSONObject(mRes).optJSONArray("chats") ?: JSONArray()
-                                sb.append("✅ Чаты: ДОСТУПНЫ (видно ${chats.length()}) — можно строить новый чат-режим!\n")
-                            } else sb.append("— Чаты: HTTP $mc${if (mc == 403) " (закрыто на вашем тарифе)" else ""}\n")
+                                var chatInfo = ""
+                                if (chats.length() > 0) {
+                                    val c0 = chats.getJSONObject(0)
+                                    val title = c0.optJSONObject("context")?.optJSONObject("value")?.optString("title", "") ?: ""
+                                    if (title.isNotEmpty()) chatInfo = " (например: «${title.take(40)}»)"
+                                }
+                                sb.append("✅ Чаты: ДОСТУПНЫ (видно ${chats.length()}$chatInfo) — можно строить новый чат-режим!\n")
+                            } else {
+                                val hint = when (mc) {
+                                    403 -> " (закрыто на вашем тарифе — в «Товарах» мессенджер только на «Максимальном»)"
+                                    404 -> " (маршрут не найден)"
+                                    else -> ""
+                                }
+                                sb.append("— Чаты: HTTP $mc$hint\n")
+                            }
                         } catch (e: Exception) { sb.append("— Чаты: ${e.message}\n") }
                     }
                     sb.append("\nПроверка только читает — ничего не меняет.\nПодсказка: 403 = нет на вашем тарифе, 401 = неверные ключи.")
@@ -1478,6 +1541,103 @@ class OverlayService : Service() {
                 mainHandler.post { tvAvitoResult.text = sb.toString() }
             } catch (e: Exception) {
                 mainHandler.post { tvAvitoResult.text = "Ошибка сети: ${e.message}" }
+            }
+        }.start()
+    }
+
+    private fun loadAvitoPopularityAsync() {
+        tvAvitoStats.text = "Собираю популярность объявлений... ⏳"
+        Thread {
+            val sb = StringBuilder()
+            try {
+                val (tc, tRes) = fetchAvitoToken()
+                if (tc != 200) {
+                    sb.append("Ключи не приняты (HTTP $tc). Нажмите «Проверить связь с Авито» — там подробности.")
+                } else {
+                    val token = tRes
+                    var userId = -1L
+                    var pc = -1
+                    try {
+                        val (c, res) = avitoHttp("https://api.avito.ru/core/v1/accounts/self", "GET", token)
+                        pc = c
+                        if (c in 200..299) userId = JSONObject(res).optLong("id", -1)
+                    } catch (_: Exception) {}
+                    if (userId <= 0) {
+                        sb.append("Не удалось определить профиль (HTTP $pc).")
+                    } else {
+                        val (ic, iRes) = avitoHttp("https://api.avito.ru/core/v1/items?per_page=100", "GET", token)
+                        if (ic !in 200..299) {
+                            sb.append("Не удалось получить объявления (HTTP $ic).")
+                        } else {
+                            val arr = JSONObject(iRes).optJSONArray("resources") ?: JSONObject(iRes).optJSONArray("items")
+                            val titleMap = HashMap<Long, String>()
+                            if (arr != null) {
+                                for (i in 0 until arr.length()) {
+                                    val o = arr.getJSONObject(i)
+                                    val id = o.optLong("id", o.optLong("item_id", -1))
+                                    if (id > 0 && titleMap.size < 50 && !titleMap.containsKey(id)) {
+                                        titleMap[id] = o.optString("title", "").ifEmpty { "Объявление ${titleMap.size + 1}" }
+                                    }
+                                }
+                            }
+                            if (titleMap.isEmpty()) {
+                                sb.append("Объявления не найдены (или их id не получилось прочитать).")
+                            } else {
+                                val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
+                                val cal = java.util.Calendar.getInstance()
+                                val dateTo = sdf.format(cal.time)
+                                cal.add(java.util.Calendar.DAY_OF_YEAR, -30)
+                                val dateFrom = sdf.format(cal.time)
+                                val idsArr = JSONArray()
+                                for (id in titleMap.keys) idsArr.put(id)
+                                val body = JSONObject()
+                                    .put("itemIds", idsArr)
+                                    .put("dateFrom", dateFrom)
+                                    .put("dateTo", dateTo)
+                                val (sc, sRes) = avitoHttp("https://api.avito.ru/stats/v1/accounts/$userId/items", "POST", token, body.toString())
+                                if (sc !in 200..299) {
+                                    sb.append("Статистика недоступна (HTTP $sc)." + if (sc == 403) " Похоже, её нет на вашем тарифе." else "")
+                                } else {
+                                    val rows = mutableListOf<Triple<String, Int, Pair<Int, Int>>>()
+                                    val root = JSONObject(sRes)
+                                    val items = root.optJSONObject("result")?.optJSONArray("items") ?: root.optJSONArray("items")
+                                    if (items != null) {
+                                        for (i in 0 until items.length()) {
+                                            val it2 = items.getJSONObject(i)
+                                            val st = it2.optJSONArray("stats")
+                                            var v = 0; var c = 0; var f = 0
+                                            if (st != null) {
+                                                for (j in 0 until st.length()) {
+                                                    val d = st.getJSONObject(j)
+                                                    v += d.optInt("uniqViews", d.optInt("views", 0))
+                                                    c += d.optInt("uniqContacts", d.optInt("contacts", 0))
+                                                    f += d.optInt("uniqFavorites", d.optInt("favorites", 0))
+                                                }
+                                            }
+                                            val id = it2.optLong("itemId", -1)
+                                            val title = titleMap[id] ?: "Объявление"
+                                            rows.add(Triple(title, v, Pair(f, c)))
+                                        }
+                                    }
+                                    if (rows.isEmpty()) {
+                                        sb.append("Статистика пришла пустой — напишите мне, что показывает «Проверить связь».")
+                                    } else {
+                                        rows.sortByDescending { it.second }
+                                        sb.append("📈 Популярность за 30 дней:\n")
+                                        for ((n, r) in rows.withIndex()) {
+                                            sb.append("${n + 1}. «${r.first.take(45)}» — ${r.second} просм., ${r.third.first} избр., ${r.third.second} контактов\n")
+                                        }
+                                        val top = rows.first()
+                                        if (top.second > 0) sb.append("\nСовет: больше всего смотрят «${top.first.take(45)}» — таких размеров/цветов заказывай впрок.")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                mainHandler.post { tvAvitoStats.text = sb.toString().trim() }
+            } catch (e: Exception) {
+                mainHandler.post { tvAvitoStats.text = "Ошибка: ${e.message}" }
             }
         }.start()
     }
