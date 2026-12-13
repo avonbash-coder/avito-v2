@@ -46,6 +46,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Spinner
+import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import org.json.JSONArray
@@ -70,18 +71,20 @@ class OverlayService : Service() {
     // ══════════ Окно, панель, вкладки ══════════
     private lateinit var wm: WindowManager
     private lateinit var bubble: TextView
+    private lateinit var bubbleParams: WindowManager.LayoutParams
     private lateinit var panel: LinearLayout
     private var isOpen = false
     private val mainHandler = Handler(Looper.getMainLooper())
     private val sections = mutableMapOf<String, LinearLayout>()
     private val sectionKeys = listOf(
         "avitems", "avchats", "orders", "income", "stock",
-        "menu", "chat", "lot", "photo", "settings",
+        "menu", "chat", "lot", "photo", "settings", "about",
         "soon_items", "soon_demand", "soon_stats", "soon_reviews",
         "soon_returns", "soon_texts", "soon_titles", "soon_analysis"
     )
     // ══════════ WB-оформление: навигация, шрифт, бейдж ══════════
     private lateinit var topTitle: TextView
+    private lateinit var topSearch: EditText
     private lateinit var chatBadge: TextView
     private val navIconKind = linkedMapOf(
         "avitems" to "home",
@@ -95,6 +98,12 @@ class OverlayService : Service() {
     private var fontSemi: Typeface? = null
     private var fontBold: Typeface? = null
     private var fontsReady = false
+    private var currentSection = "avitems"
+    private var reserveMode = false
+    private var lastUnread = 0
+    private var avChatsCache: JSONArray? = null
+    private var ordersCache = JSONArray()
+    private var waitCache = JSONArray()
 
     // ══════════ Данные Supabase ══════════
     private var batchesJson = JSONArray()
@@ -120,6 +129,21 @@ class OverlayService : Service() {
     private var avCurrentChatId: String? = null
     private var avCurrentChatTitle = ""
     private var avLastTranscript = ""
+
+    // ══════════ Резервный чат ИИ + карточки Главной ══════════
+    private lateinit var reserveStatus: TextView
+    private lateinit var reserveChatsList: LinearLayout
+    private lateinit var reserveConvBox: LinearLayout
+    private lateinit var tvReserveConvTitle: TextView
+    private lateinit var reserveMsgsBox: LinearLayout
+    private lateinit var etReserveBuyerMsg: EditText
+    private lateinit var etReserveAiOut: EditText
+    private lateinit var tvReserveSendStatus: TextView
+    private lateinit var btnReserveSend: TextView
+    private lateinit var tvHomeOrders: TextView
+    private lateinit var tvHomeIncome: TextView
+    private lateinit var tvHomeStock: TextView
+    private lateinit var tvHomeUnread: TextView
 
     // ══════════ Вкладка Мои объявления ══════════
     private lateinit var tvAvItemsStatus: TextView
@@ -217,39 +241,48 @@ class OverlayService : Service() {
             shape = GradientDrawable.OVAL
             setColors(intArrayOf(Color.parseColor("#CB11AB"), Color.parseColor("#7D256F")))
             orientation = GradientDrawable.Orientation.TL_BR
-            setStroke(4, Color.WHITE)
+            setStroke(2, Color.WHITE)
         }
         bubble = TextView(this).apply {
             text = "ИИ"
             setTextColor(Color.WHITE)
-            textSize = 16f
+            textSize = 15f
             setTypeface(null, Typeface.BOLD)
             gravity = Gravity.CENTER
             background = circleBg
-            width = 130
-            height = 130
+            alpha = 0.9f
+            width = px(48)
+            height = px(48)
         }
 
-        val bubbleParams = WindowManager.LayoutParams(
-            130, 130, overlayType,
+        bubbleParams = WindowManager.LayoutParams(
+            px(48), px(48), overlayType,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT
-        ).apply { gravity = Gravity.TOP or Gravity.END; x = 24; y = 320 }
+        ).apply { gravity = Gravity.TOP or Gravity.END; x = px(14); y = px(300) }
 
         var initX = 0; var initY = 0; var touchX = 0f; var touchY = 0f
+        var downAt = 0L; var moved = false
         bubble.setOnTouchListener { _, event ->
             when (event.action) {
                 MotionEvent.ACTION_DOWN -> {
                     initX = bubbleParams.x; initY = bubbleParams.y
-                    touchX = event.rawX; touchY = event.rawY; true
+                    touchX = event.rawX; touchY = event.rawY
+                    downAt = System.currentTimeMillis(); moved = false; true
                 }
                 MotionEvent.ACTION_MOVE -> {
+                    if (Math.abs(event.rawX - touchX) > 12 || Math.abs(event.rawY - touchY) > 12) moved = true
                     bubbleParams.x = initX + (touchX - event.rawX).toInt()
                     bubbleParams.y = initY + (event.rawY - touchY).toInt()
                     wm.updateViewLayout(bubble, bubbleParams); true
                 }
                 MotionEvent.ACTION_UP -> {
-                    if (Math.abs(event.rawX - touchX) < 15 && Math.abs(event.rawY - touchY) < 15) togglePanel()
+                    val held = System.currentTimeMillis() - downAt
+                    when {
+                        held > 600 && !moved -> hideBubbleUntilRestart()
+                        !moved -> openReserveChat()
+                        else -> snapBubbleToEdge()
+                    }
                     true
                 }
                 else -> false
@@ -272,8 +305,16 @@ class OverlayService : Service() {
         }
 
         wm.addView(panel, panelParams)
-        wm.addView(bubble, bubbleParams)
+        prefs().edit().putBoolean("ai_bubble_hidden", false).apply()
+        updateBubbleVisibility()
         loadAllDataAsync()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.getBooleanExtra("OPEN_APP", false) == true) {
+            mainHandler.post { openAppUI() }
+        }
+        return START_STICKY
     }
 
     private fun prefs() = getSharedPreferences("avito_v2_prefs", Context.MODE_PRIVATE)
@@ -287,10 +328,16 @@ class OverlayService : Service() {
         }
 
         val statusBarH = sysDimen("status_bar_height").takeIf { it > 0 } ?: px(30)
+        val topWrap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                setColors(intArrayOf(Color.parseColor(HEADER_PINK), Color.parseColor("#7D256F")))
+                orientation = GradientDrawable.Orientation.TL_BR
+            }
+            setPadding(px(16), statusBarH + px(10), px(16), px(12))
+        }
         val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setBackgroundColor(Color.parseColor(HEADER_PINK))
-            setPadding(px(16), statusBarH + px(10), px(16), px(12))
             gravity = Gravity.CENTER_VERTICAL
         }
         topTitle = TextView(this).apply {
@@ -302,6 +349,14 @@ class OverlayService : Service() {
         }
         topBar.addView(topTitle)
         topBar.addView(TextView(this).apply {
+            text = "🔔"
+            setTextColor(Color.WHITE)
+            textSize = 16f
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(px(40), px(40)).apply { setMargins(0, 0, px(10), 0) }
+            setOnClickListener { showSection("avchats") }
+        })
+        topBar.addView(TextView(this).apply {
             text = "✕"
             setTextColor(Color.WHITE)
             textSize = 15f
@@ -311,7 +366,35 @@ class OverlayService : Service() {
             layoutParams = LinearLayout.LayoutParams(px(40), px(40))
             setOnClickListener { togglePanel() }
         })
-        panel.addView(topBar)
+        topWrap.addView(topBar)
+        topSearch = EditText(this).apply {
+            hint = "🔍 Поиск"
+            setSingleLine(true)
+            setTextColor(Color.parseColor("#C7C7D1"))
+            setHintTextColor(Color.parseColor("#8E8E93"))
+            textSize = 14f
+            gravity = Gravity.CENTER_VERTICAL
+            background = GradientDrawable().apply { setColor(Color.WHITE); cornerRadius = px(24).toFloat() }
+            setPadding(px(16), 0, px(16), 0)
+            imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
+            minHeight = px(48)
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, px(48)).apply { setMargins(0, px(10), 0, px(2)) }
+            addTextChangedListener(object : TextWatcher {
+                override fun afterTextChanged(s: Editable?) {
+                    when (currentSection) {
+                        "avchats" -> if ((if (reserveMode) reserveChatsList else listAvChats).visibility == View.VISIBLE) avChatsCache?.let { renderAvChatsList(it) }
+                        "orders" -> if (ordersSubTab == "sold") { if (ordersCache.length() > 0) renderSoldOrders(ordersCache) } else { if (waitCache.length() > 0) renderWaitlist(waitCache) }
+                        "stock" -> renderStockUI()
+                    }
+                    normalizePanel()
+                }
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            })
+            setOnClickListener { if (currentSection == "avitems") showSection("avchats") }
+        }
+        topWrap.addView(topSearch)
+        panel.addView(topWrap)
 
         val scroll = ScrollView(this).apply {
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
@@ -324,10 +407,11 @@ class OverlayService : Service() {
         sections["income"] = buildIncomeSection()
         sections["stock"] = buildStockSection()
         sections["menu"] = buildMenuSection()
-        sections["chat"] = buildChatSection()
+        sections["chat"] = buildReserveSection()
         sections["lot"] = buildLotSection()
         sections["photo"] = buildPhotoSection()
         sections["settings"] = buildSettingsSection()
+        sections["about"] = buildAboutSection()
         sections["soon_items"] = buildSoonSection("🛠 Работа с объявлениями",
             "Сделаю в следующих сборках: смена цены прямо из приложения (API Авито это умеет), услуги продвижения, ИИ подготовит заголовок и описание для копирования в кабинет. Создание новых объявлений через официальный API закрыто — только через кабинет Авито.")
         sections["soon_demand"] = buildSoonSection("📊 Аналитика спроса",
@@ -363,6 +447,8 @@ class OverlayService : Service() {
     }
 
     private fun showSection(key: String) {
+        currentSection = key
+        reserveMode = (key == "chat")
         for (k in sectionKeys) {
             val v = sections[k] ?: continue
             v.visibility = if (k == key) View.VISIBLE else View.GONE
@@ -371,16 +457,17 @@ class OverlayService : Service() {
             iv.setImageDrawable(drawNavIcon(navIconKind[k] ?: "home", k == key))
         }
         topTitle.text = when (key) {
-            "avitems" -> "Главная"
+            "avitems" -> homeCityName()
             "avchats" -> "Чаты"
             "orders" -> "Заказы"
             "income" -> "Доход"
             "stock" -> "Склад"
             "menu" -> "Меню"
-            "chat" -> "Резервный ИИ-чат"
+            "chat" -> "Резервный чат ИИ"
             "lot" -> "Лот"
             "photo" -> "Фото"
             "settings" -> "Настройки"
+            "about" -> "О приложении"
             "soon_items" -> "Работа с объявлениями"
             "soon_demand" -> "Аналитика спроса"
             "soon_stats" -> "Статистика"
@@ -391,13 +478,28 @@ class OverlayService : Service() {
             "soon_analysis" -> "Анализ объявлений"
             else -> "Авито Помощник"
         }
+        if (::topSearch.isInitialized) {
+            topSearch.hint = when (key) {
+                "avchats" -> "🔍 Поиск по чатам"
+                "orders" -> "🔍 Поиск по заказам"
+                "stock" -> "🔍 Поиск по складу"
+                else -> "🔍 Поиск"
+            }
+            topSearch.visibility = if (key == "avitems" || key == "avchats" || key == "orders" || key == "stock") View.VISIBLE else View.GONE
+            if (topSearch.text.isNotEmpty()) topSearch.setText("")
+        }
         try { panelScroll.scrollTo(0, 0) } catch (_: Exception) {}
         when (key) {
             "stock" -> loadAllDataAsync()
             "orders" -> loadOrdersAndWaitlistAsync()
             "avchats" -> loadAvitoChatsAsync()
-            "avitems" -> loadAvitoItemsAsync()
+            "avitems" -> {
+                loadAvitoItemsAsync()
+                loadOrdersAndWaitlistAsync()
+                refreshUnreadBadgeAsync()
+            }
             "income" -> loadIncomeAsync()
+            "chat" -> loadAvitoChatsAsync()
         }
         if (key == "avchats") refreshUnreadBadgeAsync()
     }
@@ -414,7 +516,8 @@ class OverlayService : Service() {
         addMenuRow(box, "📢", "Мои объявления", "Живые данные Авито: просмотры и контакты", "avitems")
         addMenuRow(box, "🛠", "Работа с объявлениями", "Цены, продвижение, тексты — скоро", "soon_items")
         addMenuRow(box, "💬", "Сообщения с ИИ", "Живые чаты Авито с черновиком ответа", "avchats")
-        addMenuRow(box, "🧾", "Резервный чат ИИ", "Считать переписку с экрана", "chat")
+        addMenuRow(box, "🧾", "Резервный чат ИИ", "Список чатов, ИИ-ответ и отправка", "chat")
+        addMenuSwitchRow(box, "🟣", "Запасная кнопка ИИ", "Круглая кнопка «ИИ» поверх экрана")
         addMenuRow(box, "📦", "Заказы и заявки", "Продажи и лист ожидания", "orders")
         addMenuRow(box, "⏳", "Лист ожидания", "Кто ждёт привоз", "wait")
         addMenuRow(box, "📊", "Аналитика спроса", "Вставка запросов и ИИ-выводы — скоро", "soon_demand")
@@ -429,8 +532,9 @@ class OverlayService : Service() {
         addMenuRow(box, "🎯", "Подбор заголовков", "Частотные запросы + ИИ — скоро", "soon_titles")
         addMenuRow(box, "🔍", "Анализ объявлений", "Твои и конкурентов — скоро", "soon_analysis")
         addMenuRow(box, "⚙️", "Настройки", "Ключи и проверка связи", "settings")
+        addMenuRow(box, "ℹ️", "О приложении (v3.7)", "Что умеет помощник", "about")
         box.addView(TextView(this).apply {
-            text = "Авито Помощник v3.6 — тёмная тема в стиле WB"; textSize = 11f; setTextColor(Color.parseColor(TXT_SEC)); setPadding(0, 14, 0, 0)
+            text = "Авито Помощник v3.7 — тёмная тема в стиле WB"; textSize = 11f; setTextColor(Color.parseColor(TXT_SEC)); setPadding(0, 14, 0, 0)
         })
         return box
     }
@@ -479,6 +583,42 @@ class OverlayService : Service() {
         })
     }
 
+    private fun addMenuSwitchRow(parent: LinearLayout, icon: String, label: String, sub: String) {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(px(6), px(12), px(6), px(12))
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        }
+        val tile = TextView(this).apply {
+            text = icon; textSize = 20f; gravity = Gravity.CENTER
+            background = roundedBg(CARD_BG, 14)
+            layoutParams = LinearLayout.LayoutParams(px(46), px(46))
+        }
+        row.addView(tile)
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(px(14), 0, 0, 0) }
+        col.addView(TextView(this).apply {
+            text = label; typeface = Typeface.DEFAULT_BOLD; textSize = 14f
+        })
+        col.addView(TextView(this).apply {
+            text = sub; textSize = 11.5f; setTextColor(Color.parseColor(TXT_SEC)); setPadding(0, 2, 0, 0)
+        })
+        row.addView(col, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        row.addView(Switch(this).apply {
+            isChecked = (prefs().getString("ai_bubble_enabled", "1") ?: "1") != "0"
+            setOnClickListener {
+                prefs().edit().putString("ai_bubble_enabled", if (isChecked) "1" else "0").apply()
+                updateBubbleVisibility()
+                Toast.makeText(this@OverlayService, if (isChecked) "Запасная кнопка включена" else "Запасная кнопка выключена", Toast.LENGTH_SHORT).show()
+            }
+        })
+        parent.addView(row)
+        parent.addView(View(this).apply {
+            setBackgroundColor(Color.parseColor(DIVIDER_BG))
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, px(1)).apply { setMargins(px(66), 0, 0, 0) }
+        })
+    }
+
     private fun buildSoonSection(title: String, body: String): LinearLayout {
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val card = LinearLayout(this).apply {
@@ -498,9 +638,82 @@ class OverlayService : Service() {
         return box
     }
 
-    private fun buildChatSection(): LinearLayout {
+    private fun buildAboutSection(): LinearLayout {
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedBg(CARD_BG, 16)
+            setPadding(16, 16, 16, 16)
+        }
+        card.addView(TextView(this).apply { text = "Авито Помощник ИИ — v3.7"; typeface = Typeface.DEFAULT_BOLD; textSize = 16f })
+        card.addView(TextView(this).apply {
+            text = "Что нового в v3.7:\n• Широкие кнопки в стиле WB — крупные оранжевые действия и удобные «+/−»\n• Активная вкладка внизу подсвечивается сиреневым\n• Верхний бар с поиском по чатам, заказам и складу\n• Обычное приложение: открывается сразу по иконке\n• Резервный чат ИИ и запасная круглая кнопка «ИИ»\n• Разделы Главная, Заказы и Склад с живыми данными"
+            textSize = 13f; setTextColor(Color.parseColor(TXT_SEC)); setPadding(0, 10, 0, 10)
+        })
+        card.addView(TextView(this).apply {
+            text = "Все ключи, склад и заказы хранятся там же, где раньше. Ничего перенастраивать не нужно."
+            textSize = 12f; setTextColor(Color.parseColor(TXT_SEC))
+        })
+        box.addView(card)
+        return box
+    }
+
+    private fun buildReserveSection(): LinearLayout {
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
 
+        val listTop = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        listTop.addView(TextView(this).apply {
+            text = "💬 Чаты Авито:"; typeface = Typeface.DEFAULT_BOLD
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        listTop.addView(makeSmallBtn("🔄 Обновить", "#F1F1F5", "#222222") { loadAvitoChatsAsync() })
+        box.addView(listTop)
+        reserveStatus = TextView(this).apply {
+            text = "Нажми «Обновить» — загружу активные чаты Авито."; textSize = 12f; setTextColor(Color.DKGRAY); setPadding(0, 6, 0, 8)
+        }
+        box.addView(reserveStatus)
+        reserveChatsList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        box.addView(reserveChatsList)
+
+        reserveConvBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
+        val convTop = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, 8, 0, 4) }
+        convTop.addView(makeSmallBtn("↩ К списку", "#F1F1F5", "#222222") {
+            reserveConvBox.visibility = View.GONE
+            reserveChatsList.visibility = View.VISIBLE
+        })
+        tvReserveConvTitle = TextView(this).apply {
+            typeface = Typeface.DEFAULT_BOLD; textSize = 13f; setPadding(10, 0, 0, 0)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        convTop.addView(tvReserveConvTitle)
+        reserveConvBox.addView(convTop)
+        reserveMsgsBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, 6, 0, 6) }
+        reserveConvBox.addView(reserveMsgsBox)
+
+        reserveConvBox.addView(TextView(this).apply {
+            text = "✉️ Сообщение покупателя (можно вписать вручную):"; typeface = Typeface.DEFAULT_BOLD; setPadding(0, 10, 0, 4)
+        })
+        etReserveBuyerMsg = makeInput("Сообщение покупателя", "")
+        reserveConvBox.addView(etReserveBuyerMsg)
+        reserveConvBox.addView(makeActionBtn("✨ Сгенерировать ответ") { genAvChatDraftAsync() })
+        etReserveAiOut = makeMultilineInput("Готовый ответ ИИ — можно отредактировать...", 4)
+        reserveConvBox.addView(etReserveAiOut)
+        reserveConvBox.addView(makeActionBtn("📋 Копировать") { copyToClipboard(etReserveAiOut.text.toString()) })
+        btnReserveSend = makeActionBtn("📤 Отправить в чат") {
+            if (avCurrentChatId == null) { tvReserveSendStatus.text = "Сначала выбери чат из списка."; return@makeActionBtn }
+            sendAvChatMessageAsync()
+        }
+        btnReserveSend.alpha = 0.5f
+        reserveConvBox.addView(btnReserveSend)
+        tvReserveSendStatus = TextView(this).apply {
+            textSize = 12.5f; typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.parseColor("#8D297F")); setPadding(0, 2, 0, 8)
+        }
+        reserveConvBox.addView(tvReserveSendStatus)
+        box.addView(reserveConvBox)
+
+        box.addView(TextView(this).apply {
+            text = "📖 Запасной способ — считать переписку с экрана Авито:"; typeface = Typeface.DEFAULT_BOLD; setPadding(0, 14, 0, 4)
+        })
         val rowTop = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         rowTop.addView(makeSmallBtn("🔄 Считать чат", "#CB11AB", "#FFFFFF") {
             val txt = ScreenReaderService.grabAvitoChatText()
@@ -518,17 +731,17 @@ class OverlayService : Service() {
         etChatInput = makeMultilineInput("Переписка с экрана Авито...", 4)
         box.addView(etChatInput)
 
-        box.addView(makeActionBtn("✨ Сгенерировать ответ (Z.ai)", "#CB11AB") { askAiAsync() })
+        box.addView(makeActionBtn("✨ Сгенерировать ответ (Z.ai)") { askAiAsync() })
 
         etAiOutput = makeMultilineInput("Готовый ответ ИИ...", 5)
         box.addView(etAiOutput)
 
-        box.addView(makeActionBtn("📋 Скопировать ответ и свернуть", "#00B894") {
+        box.addView(makeActionBtn("📋 Скопировать ответ и свернуть") {
             copyToClipboard(etAiOutput.text.toString())
             togglePanel()
         })
-        box.addView(makeActionBtn("📥 Вставить ответ в чат Авито", "#E17055") { insertReplyIntoAvitoChat() })
-        box.addView(makeActionBtn("⏳ Записать клиентку в ожидание (из чата)", "#E17055") { addClientToWaitlistFromChat() })
+        box.addView(makeActionBtn("📥 Вставить ответ в чат Авито") { insertReplyIntoAvitoChat() })
+        box.addView(makeActionBtn("⏳ Записать клиентку в ожидание (из чата)") { addClientToWaitlistFromChat() })
         return box
     }
 
@@ -567,8 +780,8 @@ class OverlayService : Service() {
         boxAvConv.addView(makeActionBtn("✨ Черновик ИИ по этой переписке", "#CB11AB") { genAvChatDraftAsync() })
         etAvDraft = makeMultilineInput("Черновик ответа — можно отредактировать...", 4)
         boxAvConv.addView(etAvDraft)
+        boxAvConv.addView(makeActionBtn("📤 Отправить") { sendAvChatMessageAsync() })
         val sendRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        sendRow.addView(makeSmallBtn("📤 Отправить", "#00B894", "#FFFFFF") { sendAvChatMessageAsync() })
         sendRow.addView(makeSmallBtn("📋 Скопировать", "#F1F1F5", "#222222") { copyToClipboard(etAvDraft.text.toString()) })
         sendRow.addView(makeSmallBtn("👁 Прочитано", "#B2BEC3", "#FFFFFF") { markAvChatReadAsync() })
         boxAvConv.addView(sendRow)
@@ -585,26 +798,29 @@ class OverlayService : Service() {
     }
 
     private fun loadAvitoChatsAsync() {
+        val listView = if (reserveMode) reserveChatsList else listAvChats
+        val statusView = if (reserveMode) reserveStatus else tvAvChatsStatus
+        val convBox = if (reserveMode) reserveConvBox else boxAvConv
         val clientId = prefs().getString("avito_client_id", "") ?: ""
         if (clientId.isEmpty()) {
-            tvAvChatsStatus.text = "Сначала введи ключи Авито в ⚙️ и нажми «Проверить связь с Авито»."
+            statusView.text = "Сначала введи ключи Авито в ⚙️ и нажми «Проверить связь с Авито»."
             return
         }
-        boxAvConv.visibility = View.GONE
-        listAvChats.visibility = View.VISIBLE
-        listAvChats.removeAllViews()
-        tvAvChatsStatus.text = "Загружаю чаты... ⏳"
+        convBox.visibility = View.GONE
+        listView.visibility = View.VISIBLE
+        listView.removeAllViews()
+        statusView.text = "Загружаю чаты... ⏳"
         Thread {
             try {
                 val (tc, tRes) = fetchAvitoToken()
                 if (tc != 200) {
-                    mainHandler.post { tvAvChatsStatus.text = "Ключи не приняты (HTTP $tc). Открой ⚙️ → «Проверить связь с Авито»." }
+                    mainHandler.post { statusView.text = "Ключи не приняты (HTTP $tc). Открой ⚙️ → «Проверить связь с Авито»." }
                     return@Thread
                 }
                 val token = tRes
                 val userId = getAvitoUserIdSync(token)
                 if (userId == null) {
-                    mainHandler.post { tvAvChatsStatus.text = "Не удалось определить профиль — нажми «Проверить связь с Авито» в ⚙️." }
+                    mainHandler.post { statusView.text = "Не удалось определить профиль — нажми «Проверить связь с Авито» в ⚙️." }
                     return@Thread
                 }
                 val chatsUrl = "https://api.avito.ru/messenger/v2/accounts/$userId/chats"
@@ -617,28 +833,34 @@ class OverlayService : Service() {
                 }
                 if (cc !in 200..299) {
                     val hint = if (cc == 403) " (нет доступа на тарифе)" else ""
-                    mainHandler.post { tvAvChatsStatus.text = "Чаты: HTTP $cc$hint" }
+                    mainHandler.post { statusView.text = "Чаты: HTTP $cc$hint" }
                     return@Thread
                 }
                 val chats = JSONObject(cRes).optJSONArray("chats") ?: JSONArray()
+                avChatsCache = chats
                 mainHandler.post { renderAvChatsList(chats) }
             } catch (e: Exception) {
-                mainHandler.post { tvAvChatsStatus.text = "Ошибка сети: ${e.message}" }
+                mainHandler.post { statusView.text = "Ошибка сети: ${e.message}" }
             }
         }.start()
     }
 
     private fun renderAvChatsList(chats: JSONArray) {
-        listAvChats.removeAllViews()
-        boxAvConv.visibility = View.GONE
-        listAvChats.visibility = View.VISIBLE
+        val listView = if (reserveMode) reserveChatsList else listAvChats
+        val statusView = if (reserveMode) reserveStatus else tvAvChatsStatus
+        val convBox = if (reserveMode) reserveConvBox else boxAvConv
+        listView.removeAllViews()
+        convBox.visibility = View.GONE
+        listView.visibility = View.VISIBLE
         if (chats.length() == 0) {
-            tvAvChatsStatus.text = "Чатов пока нет — как только клиентка напишет, чат появится здесь."
+            statusView.text = "Чатов пока нет — как только клиентка напишет, чат появится здесь."
             updateChatBadge(0)
             return
         }
-        tvAvChatsStatus.text = "Последние ${chats.length()} чатов — нажми на чат, чтобы открыть переписку:"
+        statusView.text = "Последние ${chats.length()} чатов — нажми на чат, чтобы открыть переписку:"
+        val q = searchQuery().lowercase(Locale.ROOT)
         var totalUnread = 0
+        var shownCount = 0
         for (i in 0 until chats.length()) {
             val c = chats.getJSONObject(i)
             val chatId = c.optString("id", "")
@@ -659,6 +881,11 @@ class OverlayService : Service() {
             val lmText = avMsgContentText(if (lm != null) lm.optJSONObject("content") else null, lmType)
             val unread = c.optJSONObject("counters")?.optInt("unread", 0) ?: 0
             totalUnread += unread
+            if (q.isNotEmpty()) {
+                val hay = (displayTitle + " " + clientName + " " + lmText).lowercase(Locale.ROOT)
+                if (!hay.contains(q)) continue
+            }
+            shownCount++
             val card = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 background = roundedBg("#FFFFFF", 14)
@@ -680,33 +907,41 @@ class OverlayService : Service() {
                 text = (if (lmDir == "out") "🛍 Вы: " else "🙋 Клиентка: ") + lmText.take(70) + "  •  " + lmTime
                 textSize = 12f; setTextColor(Color.DKGRAY); setPadding(0, 3, 0, 0)
             })
-            listAvChats.addView(card)
+            listView.addView(card)
         }
+        if (q.isNotEmpty() && shownCount == 0) statusView.text = "По запросу «$q» ничего не нашла"
         updateChatBadge(totalUnread)
         normalizePanel()
     }
 
     private fun openAvChatAsync(chatId: String, title: String, keepStatus: Boolean = false) {
+        val convBox = if (reserveMode) reserveConvBox else boxAvConv
+        val listView = if (reserveMode) reserveChatsList else listAvChats
+        val msgsBox = if (reserveMode) reserveMsgsBox else boxAvMsgs
+        val titleTv = if (reserveMode) tvReserveConvTitle else tvAvConvTitle
+        val stv = if (reserveMode) tvReserveSendStatus else tvAvSendStatus
+        val wasReserve = reserveMode
         avCurrentChatId = chatId
         avCurrentChatTitle = title
-        tvAvConvTitle.text = title
-        if (!keepStatus) tvAvSendStatus.text = ""
-        boxAvConv.visibility = View.VISIBLE
-        listAvChats.visibility = View.GONE
-        boxAvMsgs.removeAllViews()
-        boxAvMsgs.addView(TextView(this).apply { text = "Загружаю сообщения... ⏳"; setPadding(0, 6, 0, 6) })
+        titleTv.text = title
+        if (!keepStatus) stv.text = ""
+        if (reserveMode && ::btnReserveSend.isInitialized) btnReserveSend.alpha = 1f
+        convBox.visibility = View.VISIBLE
+        listView.visibility = View.GONE
+        msgsBox.removeAllViews()
+        msgsBox.addView(TextView(this).apply { text = "Загружаю сообщения... ⏳"; setPadding(0, 6, 0, 6) })
         if (!keepStatus) mainHandler.post { try { panelScroll.scrollTo(0, 0) } catch (_: Exception) {} }
         Thread {
             try {
                 val (tc, tRes) = fetchAvitoToken()
                 if (tc != 200) {
-                    mainHandler.post { tvAvSendStatus.text = "Ключи не приняты (HTTP $tc)" }
+                    mainHandler.post { stv.text = "Ключи не приняты (HTTP $tc)" }
                     return@Thread
                 }
                 val token = tRes
                 val userId = getAvitoUserIdSync(token)
                 if (userId == null) {
-                    mainHandler.post { tvAvSendStatus.text = "Нет ID профиля — нажми «Проверить связь с Авито» в ⚙️" }
+                    mainHandler.post { stv.text = "Нет ID профиля — нажми «Проверить связь с Авито» в ⚙️" }
                     return@Thread
                 }
                 val msgsUrl = "https://api.avito.ru/messenger/v3/accounts/$userId/chats/$chatId/messages/"
@@ -718,7 +953,7 @@ class OverlayService : Service() {
                     if (m2 in 200..299) { mc = m2; mRes = mr2 }
                 }
                 if (mc !in 200..299) {
-                    mainHandler.post { tvAvSendStatus.text = "Не удалось открыть чат: HTTP $mc" }
+                    mainHandler.post { stv.text = "Не удалось открыть чат: HTTP $mc" }
                     return@Thread
                 }
                 val msgs = try { JSONArray(mRes) } catch (_: Exception) { JSONObject(mRes).optJSONArray("messages") ?: JSONArray() }
@@ -727,17 +962,18 @@ class OverlayService : Service() {
                 list.sortBy { it.optLong("created", 0) }
                 val sorted = JSONArray()
                 for (m in list) sorted.put(m)
-                mainHandler.post { renderAvMessages(sorted); normalizePanel() }
+                mainHandler.post { renderAvMessages(sorted, wasReserve); normalizePanel() }
             } catch (e: Exception) {
-                mainHandler.post { tvAvSendStatus.text = "Ошибка сети: ${e.message}" }
+                mainHandler.post { stv.text = "Ошибка сети: ${e.message}" }
             }
         }.start()
     }
 
-    private fun renderAvMessages(msgs: JSONArray) {
-        boxAvMsgs.removeAllViews()
+    private fun renderAvMessages(msgs: JSONArray, reserve: Boolean = reserveMode) {
+        val msgsBox = if (reserve) reserveMsgsBox else boxAvMsgs
+        msgsBox.removeAllViews()
         if (msgs.length() == 0) {
-            boxAvMsgs.addView(TextView(this).apply { text = "Сообщений пока нет"; setPadding(0, 6, 0, 6) })
+            msgsBox.addView(TextView(this).apply { text = "Сообщений пока нет"; setPadding(0, 6, 0, 6) })
             avLastTranscript = ""
             return
         }
@@ -760,14 +996,14 @@ class OverlayService : Service() {
             val msgText = avMsgContentText(m.optJSONObject("content"), type)
             val time = avFmtTime(m.optLong("created", 0))
             if (type == "system") {
-                boxAvMsgs.addView(TextView(this).apply {
+                msgsBox.addView(TextView(this).apply {
                     text = "⚙️ $time — $msgText"
                     textSize = 11f; gravity = Gravity.CENTER; setTextColor(Color.GRAY); setPadding(0, 4, 0, 4)
                 })
                 continue
             }
             val isMine = dir == "out"
-            boxAvMsgs.addView(TextView(this).apply {
+            msgsBox.addView(TextView(this).apply {
                 text = (if (isMine) "🛍 " else "🙋 ") + time + "\n" + msgText
                 textSize = 13f
                 setPadding(14, 10, 14, 10)
@@ -780,17 +1016,27 @@ class OverlayService : Service() {
     }
 
     private fun genAvChatDraftAsync() {
-        if (avCurrentChatId == null) { tvAvSendStatus.text = "Сначала открой чат из списка."; return }
+        val stv = if (reserveMode) tvReserveSendStatus else tvAvSendStatus
+        val draftOut = if (reserveMode) etReserveAiOut else etAvDraft
         val transcript = avLastTranscript
-        if (transcript.isEmpty()) { tvAvSendStatus.text = "Нет переписки — открой чат из списка."; return }
+        val buyerMsg = if (reserveMode) etReserveBuyerMsg.text.toString().trim() else ""
+        if (reserveMode) {
+            if (transcript.isEmpty() && buyerMsg.isEmpty()) { stv.text = "Выбери чат из списка или напиши сообщение покупателя."; return }
+        } else {
+            if (avCurrentChatId == null) { stv.text = "Сначала открой чат из списка."; return }
+            if (transcript.isEmpty()) { stv.text = "Нет переписки — открой чат из списка."; return }
+        }
         val zaiKey = (prefs().getString("zai_key", "") ?: "").trim()
         val primaryModel = spZaiModel.selectedItem?.toString() ?: "glm-4.7-flash"
-        if (zaiKey.isEmpty()) { tvAvSendStatus.text = "Укажи ключ Z.ai в ⚙️."; return }
-        tvAvSendStatus.text = "ИИ думает ($primaryModel)... ⏳"
+        if (zaiKey.isEmpty()) { stv.text = "Укажи ключ Z.ai в ⚙️."; return }
+        stv.text = "ИИ думает ($primaryModel)... ⏳"
         Thread {
             val models = listOf(primaryModel, "glm-4.7-flash", "glm-4.5-flash", "glm-4.5-air").distinct()
             val sysPrompt = "Ты — заботливая мама в декрете Лера из г. Стерлитамак, продаёшь новые многоразовые трусики для приучения к горшку на Авито (180 руб/шт). ${buildStockInfoLine()} Характеристики товара: ${settingsObj.optString("material_info")}. Условия доставки: ${settingsObj.optString("delivery_info")}. Не упоминай Озон, ВБ, Ватсап, Телеграм. При заказе напиши: итого Н шт × 180 = СУММА ₽. Делать объявление для оформления?\n\nНиже переписка из чата Авито (Клиентка — покупательница, Лера — ты). Напиши СЛЕДУЮЩИЙ ответ Леры: тепло, вежливо, 1–4 предложения, по делу, отвечай на последний вопрос клиентки. Выведи только текст ответа, без кавычек и пояснений."
-            val userContent = "Переписка:\n$transcript"
+            var uc = ""
+            if (transcript.isNotEmpty()) uc += "Переписка:\n$transcript"
+            if (buyerMsg.isNotEmpty()) uc += (if (uc.isEmpty()) "" else "\n\n") + "Сообщение покупателя: $buyerMsg"
+            val userContent = uc
             var reply = ""; var lastErr = ""
             for (m in models) {
                 try {
@@ -831,33 +1077,34 @@ class OverlayService : Service() {
             } catch (_: Exception) {}
             mainHandler.post {
                 if (reply.isNotEmpty()) {
-                    etAvDraft.setText(reply.trim())
-                    tvAvSendStatus.text = "Черновик готов — проверь и жми 📤"
+                    draftOut.setText(reply.trim())
+                    stv.text = "Черновик готов — проверь и жми 📤"
                 } else {
-                    tvAvSendStatus.text = "Не получилось: ${translateError(lastErr)}"
+                    stv.text = "Не получилось: ${translateError(lastErr)}"
                 }
             }
         }.start()
     }
 
     private fun sendAvChatMessageAsync() {
+        val stv = if (reserveMode) tvReserveSendStatus else tvAvSendStatus
         val chatId = avCurrentChatId
-        if (chatId == null) { tvAvSendStatus.text = "Сначала открой чат из списка."; return }
-        val text = etAvDraft.text.toString().trim()
-        if (text.isEmpty()) { tvAvSendStatus.text = "Черновик пуст — нажми ✨ или напиши ответ сама."; return }
+        if (chatId == null) { stv.text = "Сначала выбери чат из списка."; return }
+        val text = if (reserveMode) etReserveAiOut.text.toString().trim() else etAvDraft.text.toString().trim()
+        if (text.isEmpty()) { stv.text = "Пусто — нажми ✨ Сгенерировать или напиши ответ сама."; return }
         val sendText = if (text.length > 1000) text.take(1000) else text
-        tvAvSendStatus.text = "Отправляю... ⏳"
+        stv.text = "Отправляю... ⏳"
         Thread {
             try {
                 val (tc, tRes) = fetchAvitoToken()
                 if (tc != 200) {
-                    mainHandler.post { tvAvSendStatus.text = "Ключи не приняты (HTTP $tc)" }
+                    mainHandler.post { stv.text = "Ключи не приняты (HTTP $tc)" }
                     return@Thread
                 }
                 val token = tRes
                 val userId = getAvitoUserIdSync(token)
                 if (userId == null) {
-                    mainHandler.post { tvAvSendStatus.text = "Нет ID профиля — нажми «Проверить связь с Авито» в ⚙️" }
+                    mainHandler.post { stv.text = "Нет ID профиля — нажми «Проверить связь с Авито» в ⚙️" }
                     return@Thread
                 }
                 val sendUrl = "https://api.avito.ru/messenger/v1/accounts/$userId/chats/$chatId/messages"
@@ -872,8 +1119,8 @@ class OverlayService : Service() {
                 }
                 if (sc in 200..299) {
                     mainHandler.post {
-                        etAvDraft.setText("")
-                        tvAvSendStatus.text = "✅ Отправлено! Клиентка увидит сообщение в Авито."
+                        if (reserveMode) etReserveAiOut.setText("") else etAvDraft.setText("")
+                        stv.text = "✅ Отправлено! Клиентка увидит сообщение в Авито."
                         Toast.makeText(this@OverlayService, "Сообщение отправлено ✅", Toast.LENGTH_SHORT).show()
                         openAvChatAsync(chatId, avCurrentChatTitle, keepStatus = true)
                     }
@@ -884,10 +1131,10 @@ class OverlayService : Service() {
                         400 -> " (сервер не принял текст)"
                         else -> ""
                     }
-                    mainHandler.post { tvAvSendStatus.text = "Не отправилось: HTTP $sc$hint" }
+                    mainHandler.post { stv.text = "Не отправилось: HTTP $sc$hint" }
                 }
             } catch (e: Exception) {
-                mainHandler.post { tvAvSendStatus.text = "Ошибка сети: ${e.message}" }
+                mainHandler.post { stv.text = "Ошибка сети: ${e.message}" }
             }
         }.start()
     }
@@ -981,8 +1228,72 @@ class OverlayService : Service() {
 
     private class AvItem(val id: Long, val title: String, val price: Int, val status: String)
 
+    private fun searchQuery(): String = if (::topSearch.isInitialized) topSearch.text.toString().trim() else ""
+
+    private fun homeCityName(): String {
+        val c = settingsObj.optString("city", "").trim()
+        return if (c.isNotEmpty()) c else "Стерлитамак"
+    }
+
+    private fun buildHomeCards(): LinearLayout {
+        val wrap = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, 0, 0, 12) }
+        fun homeCard(): TextView = TextView(this).apply {
+            typeface = Typeface.DEFAULT_BOLD; textSize = 14f; setTextColor(Color.parseColor(TXT_MAIN))
+            background = roundedBg(CARD_BG, 16)
+            setPadding(16, 16, 16, 16)
+        }
+        val row1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        tvHomeOrders = homeCard().apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { setMargins(0, 0, px(8), 0) }
+            text = "Заказы сегодня: —"
+        }
+        tvHomeIncome = homeCard().apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            text = "Доход сегодня: —"
+        }
+        row1.addView(tvHomeOrders); row1.addView(tvHomeIncome)
+        val row2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, px(8), 0, 0) }
+        tvHomeStock = homeCard().apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { setMargins(0, 0, px(8), 0) }
+            text = "Остаток: — шт"
+        }
+        tvHomeUnread = homeCard().apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            text = "Непрочитанные: —"
+        }
+        row2.addView(tvHomeStock); row2.addView(tvHomeUnread)
+        wrap.addView(row1); wrap.addView(row2)
+        wrap.addView(makeActionBtn("🔄 Обновить данные") {
+            loadAllDataAsync(); loadOrdersAndWaitlistAsync(); loadAvitoItemsAsync(); refreshUnreadBadgeAsync()
+            Toast.makeText(this@OverlayService, "Обновляю данные... ⏳", Toast.LENGTH_SHORT).show()
+        })
+        wrap.addView(makeSmallBtn("💬 Открыть чаты", "#F1F1F5", "#222222") { showSection("avchats") }.apply {
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        })
+        return wrap
+    }
+
+    private fun updateHomeCards() {
+        if (!::tvHomeOrders.isInitialized) return
+        val today = SimpleDateFormat("dd.MM.yyyy", Locale.getDefault()).format(Date())
+        var n = 0; var sum = 0
+        for (i in 0 until ordersCache.length()) {
+            val o = ordersCache.getJSONObject(i)
+            if (o.optString("created_at_str", "").startsWith(today) && !o.optBoolean("is_returned", false)) {
+                n++; sum += o.optInt("total_sum", 0)
+            }
+        }
+        tvHomeOrders.text = "Заказы сегодня: $n"
+        tvHomeIncome.text = "Доход сегодня: $sum ₽"
+        var stockTotal = 0
+        for (i in 0 until stockJson.length()) stockTotal += stockJson.getJSONObject(i).optInt("quantity", 0)
+        tvHomeStock.text = "Остаток: $stockTotal шт"
+        tvHomeUnread.text = "Непрочитанные: $lastUnread"
+    }
+
     private fun buildAvItemsSection(): LinearLayout {
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        box.addView(buildHomeCards())
         val topRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         topRow.addView(TextView(this).apply {
             text = "📢 Мои объявления:"; typeface = Typeface.DEFAULT_BOLD
@@ -1167,11 +1478,13 @@ class OverlayService : Service() {
         val modeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, 0, 0, 8) }
         btnIncAll = TextView(this).apply {
             text = "За всё время"; gravity = Gravity.CENTER; typeface = Typeface.DEFAULT_BOLD; setPadding(10, 12, 10, 12)
+            minHeight = px(48)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { setMargins(0, 0, 4, 0) }
             setOnClickListener { incomeMode = "all"; loadIncomeAsync() }
         }
         btnIncMonth = TextView(this).apply {
             text = "Этот месяц"; gravity = Gravity.CENTER; typeface = Typeface.DEFAULT_BOLD; setPadding(10, 12, 10, 12)
+            minHeight = px(48)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { setMargins(4, 0, 0, 0) }
             setOnClickListener { incomeMode = "month"; loadIncomeAsync() }
         }
@@ -1303,12 +1616,12 @@ class OverlayService : Service() {
             text = "Мальчик:"; typeface = Typeface.DEFAULT_BOLD
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         })
-        boyRow.addView(makeSmallBtn("-", "#F1F1F5", "#222222") { if (qtyBoy > 0) { qtyBoy-- }; updateLotCalculations() })
+        boyRow.addView(makeStepper("-") { if (qtyBoy > 0) { qtyBoy-- }; updateLotCalculations() })
         tvQtyBoy = TextView(this).apply {
             text = "0"; typeface = Typeface.DEFAULT_BOLD; textSize = 15f; setPadding(16, 0, 16, 0)
         }
         boyRow.addView(tvQtyBoy)
-        boyRow.addView(makeSmallBtn("+", "#00B894", "#FFFFFF") { qtyBoy++; updateLotCalculations() })
+        boyRow.addView(makeStepper("+") { qtyBoy++; updateLotCalculations() })
         box.addView(boyRow)
 
         val girlRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, 4, 0, 0) }
@@ -1316,12 +1629,12 @@ class OverlayService : Service() {
             text = "Девочка:"; typeface = Typeface.DEFAULT_BOLD
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         })
-        girlRow.addView(makeSmallBtn("-", "#F1F1F5", "#222222") { if (qtyGirl > 0) { qtyGirl-- }; updateLotCalculations() })
+        girlRow.addView(makeStepper("-") { if (qtyGirl > 0) { qtyGirl-- }; updateLotCalculations() })
         tvQtyGirl = TextView(this).apply {
             text = "0"; typeface = Typeface.DEFAULT_BOLD; textSize = 15f; setPadding(16, 0, 16, 0)
         }
         girlRow.addView(tvQtyGirl)
-        girlRow.addView(makeSmallBtn("+", "#00B894", "#FFFFFF") { qtyGirl++; updateLotCalculations() })
+        girlRow.addView(makeStepper("+") { qtyGirl++; updateLotCalculations() })
         box.addView(girlRow)
 
         box.addView(TextView(this).apply {
@@ -1362,7 +1675,7 @@ class OverlayService : Service() {
         })
         etLotOutput = makeMultilineInput("", 4)
         box.addView(etLotOutput)
-        box.addView(makeActionBtn("📋 Скопировать предложение", "#8D297F") {
+        box.addView(makeActionBtn("📋 Скопировать оффер") {
             copyToClipboard(etLotOutput.text.toString())
         })
 
@@ -1413,16 +1726,19 @@ class OverlayService : Service() {
 
         val subRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, 0, 0, 8) }
         btnSubSold = TextView(this).apply {
-            text = "✅ Проданные"; gravity = Gravity.CENTER; typeface = Typeface.DEFAULT_BOLD; setPadding(10, 14, 10, 14)
+            text = "✅ Проданные"; gravity = Gravity.CENTER; typeface = Typeface.DEFAULT_BOLD; setPadding(10, 8, 10, 8)
+            minHeight = px(48)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { setMargins(0, 0, 4, 0) }
             setOnClickListener { ordersSubTab = "sold"; loadOrdersAndWaitlistAsync() }
         }
         btnSubWait = TextView(this).apply {
-            text = "⏳ Лист ожидания"; gravity = Gravity.CENTER; typeface = Typeface.DEFAULT_BOLD; setPadding(10, 14, 10, 14)
+            text = "⏳ Лист ожидания"; gravity = Gravity.CENTER; typeface = Typeface.DEFAULT_BOLD; setPadding(10, 8, 10, 8)
+            minHeight = px(48)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { setMargins(4, 0, 0, 0) }
             setOnClickListener { ordersSubTab = "wait"; loadOrdersAndWaitlistAsync() }
         }
         subRow.addView(btnSubSold); subRow.addView(btnSubWait); box.addView(subRow)
+        box.addView(makeSmallBtn("🔄 Обновить", "#F1F1F5", "#222222") { loadOrdersAndWaitlistAsync() })
 
         val pRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, 2, 0, 6) }
         pRow.addView(makeSmallBtn("Все", "#F1F1F5", "#222222") { periodMode = "all"; dateFilterBox.visibility = View.GONE; loadOrdersAndWaitlistAsync() })
@@ -1716,10 +2032,11 @@ class OverlayService : Service() {
         stockListBox.removeAllViews()
         val minStock = (prefs().getString("min_stock", "5") ?: "5").toIntOrNull() ?: 5
         val stockWarns = computeLowStockWarnings(batchesJson, stockJson, minStock)
+        val q = searchQuery().lowercase(Locale.ROOT)
         if (batchesJson.length() == 0) {
             stockListBox.addView(TextView(this@OverlayService).apply { text = "Нет данных склада. Проверьте ключи в ⚙️" })
         } else {
-            if (stockWarns.isNotEmpty()) {
+            if (stockWarns.isNotEmpty() && q.isEmpty()) {
                 stockListBox.addView(TextView(this@OverlayService).apply {
                     text = "⚠️ Пора заказывать партию:\n" + stockWarns.joinToString("\n") { "• $it" }
                     typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.parseColor("#E17055")); setPadding(0, 4, 0, 8)
@@ -1728,33 +2045,44 @@ class OverlayService : Service() {
             for (i in 0 until batchesJson.length()) {
                 val b = batchesJson.getJSONObject(i)
                 val bId = b.getInt("id")
-                stockListBox.addView(TextView(this@OverlayService).apply {
-                    text = "${b.getString("batch_name")} (${b.optInt("price_per_unit", 180)} ₽)"
-                    typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.parseColor("#CB11AB")); setPadding(0, 12, 0, 4)
-                })
+                val batchName = b.getString("batch_name")
+                val rows = mutableListOf<LinearLayout>()
                 for (j in 0 until stockJson.length()) {
                     val item = stockJson.getJSONObject(j)
-                    if (item.getInt("batch_id") == bId) {
-                        val itemId = item.getInt("id"); val qty = item.getInt("quantity")
-                        val row = LinearLayout(this@OverlayService).apply {
-                            orientation = LinearLayout.HORIZONTAL; background = roundedBg("#FFFFFF", 12); setPadding(14, 10, 14, 10); gravity = Gravity.CENTER_VERTICAL
-                            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(0, 2, 0, 2) }
-                        }
-                        row.addView(TextView(this@OverlayService).apply {
-                            val colorLbl = item.optString("color_label", "")
-                            text = if (colorLbl.isNotEmpty()) "${item.getString("gender")} • $colorLbl" else item.getString("gender")
-                            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-                        })
-                        row.addView(makeSmallBtn("-", "#F1F1F5", "#222222") { if (qty > 0) patchStockItemAsync(itemId, qty - 1) })
-                        row.addView(TextView(this@OverlayService).apply {
-                            text = if (qty <= minStock) " $qty шт ⚠️" else " $qty шт "
-                            typeface = Typeface.DEFAULT_BOLD
-                            if (qty <= minStock) setTextColor(Color.parseColor("#E17055"))
-                        })
-                        row.addView(makeSmallBtn("+", "#F1F1F5", "#222222") { patchStockItemAsync(itemId, qty + 1) })
-                        stockListBox.addView(row)
+                    if (item.getInt("batch_id") != bId) continue
+                    val itemId = item.getInt("id"); val qty = item.getInt("quantity")
+                    val colorLbl = item.optString("color_label", "")
+                    val gender = item.getString("gender")
+                    val hay = (batchName + " " + gender + " " + colorLbl).lowercase(Locale.ROOT)
+                    if (q.isNotEmpty() && !hay.contains(q)) continue
+                    val row = LinearLayout(this@OverlayService).apply {
+                        orientation = LinearLayout.HORIZONTAL; background = roundedBg("#FFFFFF", 12); setPadding(14, 10, 14, 10); gravity = Gravity.CENTER_VERTICAL
+                        layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(0, 2, 0, 2) }
                     }
+                    row.addView(TextView(this@OverlayService).apply {
+                        text = if (colorLbl.isNotEmpty()) "$gender • $colorLbl" else gender
+                        layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                    })
+                    row.addView(makeStepper("-") { if (qty > 0) patchStockItemAsync(itemId, qty - 1) })
+                    row.addView(TextView(this@OverlayService).apply {
+                        text = " $qty шт "
+                        typeface = Typeface.DEFAULT_BOLD
+                        if (qty <= minStock) setTextColor(Color.parseColor("#E17055"))
+                    })
+                    if (qty <= minStock) row.addView(TextView(this@OverlayService).apply {
+                        text = "Мало"; textSize = 10.5f; typeface = Typeface.DEFAULT_BOLD
+                        setTextColor(Color.WHITE); background = roundedBg("#D63031", 8); setPadding(8, 2, 8, 2)
+                        layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(px(4), 0, 0, 0) }
+                    })
+                    row.addView(makeStepper("+") { patchStockItemAsync(itemId, qty + 1) })
+                    rows.add(row)
                 }
+                if (rows.isEmpty()) continue
+                stockListBox.addView(TextView(this@OverlayService).apply {
+                    text = "$batchName (${b.optInt("price_per_unit", 180)} ₽)"
+                    typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.parseColor("#CB11AB")); setPadding(0, 12, 0, 4)
+                })
+                for (r in rows) stockListBox.addView(r)
             }
         }
         incomeLogBox.removeAllViews()
@@ -1766,6 +2094,9 @@ class OverlayService : Service() {
                 layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(0, 2, 0, 2) }
             })
         }
+        updateHomeCards()
+        if (currentSection == "avitems") topTitle.text = homeCityName()
+        normalizePanel()
     }
 
     private fun logStockIncomeAsync(sz: String, b: Int, g: Int) {
@@ -1932,12 +2263,18 @@ class OverlayService : Service() {
     }
 
     private fun renderSoldOrders(arr: JSONArray) {
+        ordersCache = arr
         ordersListBox.removeAllViews()
         var totalRev = 0; var totalNet = 0; var totalComm = 0; var soldB = 0; var soldG = 0; var retCount = 0
+        val q = searchQuery().lowercase(Locale.ROOT)
         for (i in 0 until arr.length()) {
             val o = arr.getJSONObject(i)
             val dtStr = o.optString("created_at_str", "")
             if (!matchesPeriod(dtStr)) continue
+            if (q.isNotEmpty()) {
+                val hay = (dtStr + " " + o.optString("client_name", "") + " " + o.optString("city", "") + " " + o.optString("size_code", "") + " " + o.optString("delivery_service", "")).lowercase(Locale.ROOT)
+                if (!hay.contains(q)) continue
+            }
             val returned = o.optBoolean("is_returned", false)
             if (!returned) {
                 totalRev += o.optInt("total_sum", 0)
@@ -1991,6 +2328,7 @@ class OverlayService : Service() {
         lastSoldReport = "Продано: ${soldB + soldG} шт (М: $soldB, Д: $soldG)\nВыручка: $totalRev ₽\nКомиссия Авито: -$totalComm ₽\nЧистый доход: $totalNet ₽\nВозвратов: $retCount"
         val warnHint = if (lastStockWarnings.isNotEmpty()) "\n⚠️ Мало на складе: ${lastStockWarnings.size} поз. — подробнее в отчёте" else ""
         tvOrdersSummary.text = "$periodLabel: Продано ${soldB + soldG} шт (М:$soldB, Д:$soldG)\nВыручка: $totalRev ₽ | Ком: -$totalComm ₽ | Доход: $totalNet ₽$warnHint"
+        updateHomeCards()
     }
 
     private fun markOrderReturnedAsync(orderId: Int, sz: String, b: Int, g: Int) {
@@ -2004,10 +2342,16 @@ class OverlayService : Service() {
     }
 
     private fun renderWaitlist(arr: JSONArray) {
+        waitCache = arr
         ordersListBox.removeAllViews()
         var needB = 0; var needG = 0; var staleCount = 0
+        val q = searchQuery().lowercase(Locale.ROOT)
         for (i in 0 until arr.length()) {
             val w = arr.getJSONObject(i)
+            if (q.isNotEmpty()) {
+                val hay = (w.optString("created_at_str", "") + " " + w.optString("client_name", "") + " " + w.optString("first_message", "") + " " + w.optString("size_code", "")).lowercase(Locale.ROOT)
+                if (!hay.contains(q)) continue
+            }
             val b = w.optInt("qty_boy"); val g = w.optInt("qty_girl")
             needB += b; needG += g
             val sz = w.optString("size_code", "L")
@@ -2718,14 +3062,15 @@ class OverlayService : Service() {
     // ══════════ WB-тема: константы, шрифт, иконки, бейдж ══════════
 
     private val HEADER_PINK = "#E80DF2"
-    private val PAGE_BG = "#0F0F10"
-    private val CARD_BG = "#1A1A1E"
-    private val CHIP_BG = "#26262B"
+    private val PAGE_BG = "#0B0B0D"
+    private val CARD_BG = "#1C1C1E"
+    private val CHIP_BG = "#2A2A2E"
     private val PURPLE_BTN = "#A021F4"
+    private val BTN_ORANGE = "#FB6C0F"
     private val BADGE_RED = "#F3004D"
-    private val DIVIDER_BG = "#232329"
+    private val DIVIDER_BG = "#2A2A2E"
     private val TXT_MAIN = "#F1F0F5"
-    private val TXT_SEC = "#9E9EA9"
+    private val TXT_SEC = "#8E8E93"
     private val VIOLET_TXT = "#C9A6FF"
 
     private val keepTextColors = hashSetOf(
@@ -2808,7 +3153,7 @@ class OverlayService : Service() {
     }
 
     private fun drawNavIcon(kind: String, active: Boolean): BitmapDrawable {
-        val color = if (active) Color.WHITE else Color.parseColor("#7A7A85")
+        val color = if (active) Color.parseColor("#B78CFF") else Color.parseColor("#8E8E93")
         val s = px(26)
         val bmp = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
@@ -2882,12 +3227,15 @@ class OverlayService : Service() {
         if (key == "avchats") chatBadge = badge
         frame.addView(badge)
         frame.setPadding(0, px(6), 0, px(6))
+        frame.minimumHeight = px(48)
         frame.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         frame.setOnClickListener { showSection(key) }
         return frame
     }
 
     private fun updateChatBadge(n: Int) {
+        lastUnread = n
+        updateHomeCards()
         if (!::chatBadge.isInitialized) return
         if (n > 0) {
             chatBadge.text = if (n > 99) "99+" else n.toString()
@@ -2967,6 +3315,7 @@ class OverlayService : Service() {
     private fun makeInput(hintText: String, initVal: String, isPass: Boolean = false): EditText {
         return EditText(this).apply {
             hint = hintText; setText(initVal); setTextColor(Color.parseColor(TXT_MAIN)); setHintTextColor(Color.parseColor("#8A8A94")); background = roundedBg("#FFFFFF", 12, "#E7DFEE"); setPadding(14, 12, 14, 12); textSize = 13f
+            minHeight = px(48)
             if (isPass) inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(0, 4, 0, 8) }
         }
@@ -2975,24 +3324,43 @@ class OverlayService : Service() {
     private fun makeMultilineInput(hintText: String, lines: Int): EditText {
         return EditText(this).apply {
             hint = hintText; minLines = lines; gravity = Gravity.TOP or Gravity.START; setTextColor(Color.parseColor(TXT_MAIN)); setHintTextColor(Color.parseColor("#8A8A94")); background = roundedBg("#FFFFFF", 12, "#E7DFEE"); setPadding(14, 12, 14, 12); textSize = 13f
+            minHeight = px(48)
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(0, 4, 0, 8) }
         }
     }
 
-    private fun makeActionBtn(label: String, bgHex: String, onClick: () -> Unit): TextView {
+    private fun makeActionBtn(label: String, bgHex: String = BTN_ORANGE, onClick: () -> Unit): TextView {
         return TextView(this).apply {
-            text = label; setTextColor(Color.WHITE); typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER
-            background = roundedBg(bgHex, 22); setPadding(16, 18, 16, 18)
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(0, 4, 0, 8) }
+            text = label; setTextColor(Color.WHITE); typeface = Typeface.DEFAULT_BOLD; textSize = 16f; gravity = Gravity.CENTER
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            background = roundedBg(BTN_ORANGE, 16)
+            setPadding(16, 0, 16, 0)
+            minHeight = px(52)
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, px(52)).apply { setMargins(0, 6, 0, 8) }
             setOnClickListener { onClick() }
         }
     }
 
     private fun makeSmallBtn(label: String, bgHex: String, fgHex: String, onClick: () -> Unit): TextView {
         return TextView(this).apply {
-            text = label; setTextColor(Color.parseColor(fgHex)); typeface = Typeface.DEFAULT_BOLD; textSize = 12f
-            background = roundedBg(bgHex, 16); setPadding(14, 10, 14, 10)
+            text = label; setTextColor(Color.parseColor(fgHex)); typeface = Typeface.DEFAULT_BOLD; textSize = 15f
+            gravity = Gravity.CENTER
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            background = roundedBg(bgHex, 12); setPadding(px(14), px(6), px(14), px(6))
+            minHeight = px(48); minWidth = px(44)
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(4, 0, 4, 0) }
+            setOnClickListener { onClick() }
+        }
+    }
+
+    private fun makeStepper(label: String, onClick: () -> Unit): TextView {
+        return TextView(this).apply {
+            text = label; setTextColor(Color.WHITE); typeface = Typeface.DEFAULT_BOLD; textSize = 20f
+            gravity = Gravity.CENTER
+            background = roundedBg(CHIP_BG, 12)
+            layoutParams = LinearLayout.LayoutParams(px(44), px(44)).apply { setMargins(px(4), 0, px(4), 0) }
             setOnClickListener { onClick() }
         }
     }
@@ -3102,6 +3470,61 @@ class OverlayService : Service() {
         } else {
             panel.visibility = View.GONE
         }
+        updateBubbleVisibility()
+    }
+
+    private fun openAppUI() {
+        if (!::panel.isInitialized) return
+        if (!isOpen) {
+            isOpen = true
+            panel.visibility = View.VISIBLE
+            refreshUnreadBadgeAsync()
+        }
+        showSection(currentSection)
+        updateBubbleVisibility()
+    }
+
+    private fun openReserveChat() {
+        if (!::panel.isInitialized) return
+        if (!isOpen) {
+            isOpen = true
+            panel.visibility = View.VISIBLE
+            refreshUnreadBadgeAsync()
+        }
+        showSection("chat")
+        updateBubbleVisibility()
+    }
+
+    private fun updateBubbleVisibility() {
+        if (!::bubble.isInitialized || !::bubbleParams.isInitialized) return
+        val enabled = (prefs().getString("ai_bubble_enabled", "1") ?: "1") != "0"
+        val hidden = prefs().getBoolean("ai_bubble_hidden", false)
+        val want = enabled && !hidden && !isOpen
+        try {
+            if (want && bubble.parent == null) {
+                wm.addView(bubble, bubbleParams)
+            } else if (!want && bubble.parent != null) {
+                wm.removeView(bubble)
+            }
+        } catch (_: Exception) {}
+    }
+
+    private fun hideBubbleUntilRestart() {
+        prefs().edit().putBoolean("ai_bubble_hidden", true).apply()
+        updateBubbleVisibility()
+        Toast.makeText(this, "Кнопка «ИИ» скрыта до перезапуска приложения", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun snapBubbleToEdge() {
+        try {
+            val dw = resources.displayMetrics.widthPixels
+            val dh = resources.displayMetrics.heightPixels
+            val centerX = dw - bubbleParams.x - bubble.width / 2
+            bubbleParams.x = if (centerX < dw / 2) dw - bubble.width else 0
+            if (bubbleParams.y < 0) bubbleParams.y = 0
+            if (bubbleParams.y > dh - bubble.height * 2) bubbleParams.y = dh - bubble.height * 2
+            wm.updateViewLayout(bubble, bubbleParams)
+        } catch (_: Exception) {}
     }
 
     private fun startFgNotification() {
@@ -3121,7 +3544,7 @@ class OverlayService : Service() {
     override fun onDestroy() {
         super.onDestroy()
         instance = null
-        if (::bubble.isInitialized) wm.removeView(bubble)
+        if (::bubble.isInitialized && bubble.parent != null) wm.removeView(bubble)
         if (::panel.isInitialized) wm.removeView(panel)
     }
 }
