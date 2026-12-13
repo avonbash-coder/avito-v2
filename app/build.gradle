@@ -9,8 +9,8 @@ android {
         applicationId "com.lera.avitov2"
         minSdk 26
         targetSdk 34
-        versionCode 3
-        versionName "3.6"
+        versionCode 4
+        versionName "3.7.1"
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
@@ -19,3 +19,135 @@ android {
     kotlinOptions { jvmTarget = '17' }
 }
 dependencies {}
+
+// ==== v3.7.1: чат «как в Авито» — патч применяется прямо при сборке ====
+def patchOverlayForBuild = tasks.register('patchOverlayForBuild') {
+    doLast {
+        def f = file('src/main/java/com/lera/avitov2/OverlayService.kt')
+        if (!f.exists()) { println('PATCH: OverlayService.kt not found'); return }
+        def src = f.getText('UTF-8')
+        if (src.contains('AVITO_CHAT_STYLE_V371')) { println('PATCH: already applied'); return }
+        def reps = [
+            [tag: 'bubbles', old: '''            val isMine = dir == "out"
+            msgsBox.addView(TextView(this).apply {
+                text = (if (isMine) "🛍 " else "🙋 ") + time + "\\n" + msgText
+                textSize = 13f
+                setPadding(14, 10, 14, 10)
+                background = roundedBg(if (isMine) "#F6DCF6" else "#FFFFFF", 12)
+                setTextIsSelectable(true)
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(0, 2, 0, 2) }
+            })''', new: '''            val isMine = dir == "out"
+            val bubRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = if (isMine) Gravity.END else Gravity.START
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(0, 0, 0, px(6)) }
+            }
+            val bubCol = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = roundedBg(if (isMine) "#00AAFF" else "#2A2A2E", 18)
+                setPadding(px(14), px(10), px(14), px(8))
+            }
+            // AVITO_CHAT_STYLE_V371
+            bubCol.addView(TextView(this).apply {
+                text = msgText
+                textSize = 15f
+                setTextColor(Color.parseColor(TXT_MAIN))
+                maxWidth = (resources.displayMetrics.widthPixels * 0.8).toInt()
+                setTextIsSelectable(true)
+            })
+            bubCol.addView(TextView(this).apply {
+                text = time
+                textSize = 10f
+                setTextColor(Color.parseColor(TXT_SEC))
+                gravity = if (isMine) Gravity.END else Gravity.START
+                setPadding(0, px(2), 0, 0)
+            })
+            bubRow.addView(bubCol, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                setMargins(if (isMine) px(60) else px(8), 0, if (isMine) px(8) else px(60), 0)
+            })
+            msgsBox.addView(bubRow)'''],
+            [tag: 'chatlist', old: '''            shownCount++
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = roundedBg("#FFFFFF", 14)
+                setPadding(14, 10, 14, 10)
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(0, 0, 0, 8) }
+                setOnClickListener { openAvChatAsync(chatId, displayTitle) }
+            }
+            val topRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            topRow.addView(TextView(this).apply {
+                text = displayTitle; typeface = Typeface.DEFAULT_BOLD; textSize = 13f
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            })
+            if (unread > 0) topRow.addView(TextView(this).apply {
+                text = "🔴 $unread"; typeface = Typeface.DEFAULT_BOLD; textSize = 11f
+                background = roundedBg("#FF7675", 8); setTextColor(Color.WHITE); setPadding(8, 2, 8, 2)
+            })
+            card.addView(topRow)
+            card.addView(TextView(this).apply {
+                text = (if (lmDir == "out") "🛍 Вы: " else "🙋 Клиентка: ") + lmText.take(70) + "  •  " + lmTime
+                textSize = 12f; setTextColor(Color.DKGRAY); setPadding(0, 3, 0, 0)
+            })
+            listView.addView(card)
+        }''', new: '''            shownCount++
+            val avName = if (clientName.isNotEmpty()) clientName else displayTitle
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, px(10), 0, px(10))
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                setOnClickListener { openAvChatAsync(chatId, displayTitle) }
+            }
+            card.addView(TextView(this).apply {
+                text = avName.take(1).uppercase(Locale.ROOT)
+                setTextColor(Color.WHITE); textSize = 16f; typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER
+                background = roundedBg("#8D297F", 23)
+                layoutParams = LinearLayout.LayoutParams(px(46), px(46))
+            })
+            val avCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(px(12), 0, 0, 0) }
+            val nameRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            nameRow.addView(TextView(this).apply {
+                text = avName; typeface = Typeface.DEFAULT_BOLD; textSize = 15f
+                maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            })
+            if (unread > 0) nameRow.addView(TextView(this).apply {
+                text = unread.toString(); typeface = Typeface.DEFAULT_BOLD; textSize = 11f; gravity = Gravity.CENTER
+                background = roundedBg("#F3004D", 10); setTextColor(Color.WHITE); setPadding(px(7), 1, px(7), 1)
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(px(8), 0, 0, 0) }
+            })
+            nameRow.addView(TextView(this).apply {
+                text = lmTime; textSize = 11f; setTextColor(Color.parseColor(TXT_SEC)); setPadding(px(8), 0, 0, 0)
+            })
+            avCol.addView(nameRow)
+            if (title.isNotEmpty() && title != avName) avCol.addView(TextView(this).apply {
+                text = title; textSize = 11.5f; setTextColor(Color.parseColor(TXT_SEC)); setPadding(0, px(1), 0, 0)
+                maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
+            })
+            avCol.addView(TextView(this).apply {
+                text = (if (lmDir == "out") "Вы: " else "") + lmText.take(80)
+                textSize = 13f; setTextColor(Color.parseColor(TXT_MAIN)); setPadding(0, px(2), 0, 0)
+                maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
+            })
+            card.addView(avCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            listView.addView(card)
+            listView.addView(View(this).apply {
+                setBackgroundColor(Color.parseColor(DIVIDER_BG))
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, px(1))
+            })
+        }'''],
+            [tag: 'ver_about', old: '''        card.addView(TextView(this).apply { text = "Авито Помощник ИИ — v3.7"; typeface = Typeface.DEFAULT_BOLD; textSize = 16f })''', new: '''        card.addView(TextView(this).apply { text = "Авито Помощник ИИ — v3.7.1"; typeface = Typeface.DEFAULT_BOLD; textSize = 16f })'''],
+            [tag: 'ver_menu', old: '''            text = "Авито Помощник v3.7 — тёмная тема в стиле WB"; textSize = 11f; setTextColor(Color.parseColor(TXT_SEC)); setPadding(0, 14, 0, 0)''', new: '''            text = "Авито Помощник v3.7.1 — чат как в Авито"; textSize = 11f; setTextColor(Color.parseColor(TXT_SEC)); setPadding(0, 14, 0, 0)''']
+        ]
+        int applied = 0
+        reps.each { r ->
+            def n = src.count(r.old)
+            if (n == 1) { src = src.replace(r.old, r.new); applied++; println("PATCH ${r.tag}: ok") }
+            else { println("PATCH ${r.tag}: skip count=$n") }
+        }
+        if (applied > 0) { f.setText(src, 'UTF-8'); println("PATCH: applied $applied replacement(s)") }
+    }
+}
+tasks.whenTaskAdded { task ->
+    if (task.name == 'preBuild') { task.dependsOn patchOverlayForBuild }
+}
