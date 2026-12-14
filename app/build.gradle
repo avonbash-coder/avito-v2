@@ -9,8 +9,8 @@ android {
         applicationId "com.lera.avitov2"
         minSdk 26
         targetSdk 34
-        versionCode 5
-        versionName "3.8"
+        versionCode 6
+        versionName "3.8.1"
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17

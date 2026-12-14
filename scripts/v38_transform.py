@@ -147,7 +147,12 @@ NEW_ONCREATE = '''    override fun onCreate(savedInstanceState: Bundle?) {
                     android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
         } catch (_: Exception) {}
+        hideSystemBars()
         loadAllDataAsync()
+        // v3.8.1: разовый сброс унаследованного от v3.7.1 включенного пузыря
+        if (!prefs().getBoolean("v38_bubble_reset", false)) {
+            prefs().edit().putBoolean("v38_bubble_reset", true).putString("ai_bubble_enabled", "0").apply()
+        }
         if ((prefs().getString("ai_bubble_enabled", "0") ?: "0") == "1" && canDrawOverlays()) {
             try { OverlayService.startBubble(this, true) } catch (_: Exception) {}
         }
@@ -463,9 +468,44 @@ NEW_TAIL = '''    // ══════════ v3.8: настоящее о�
         refreshPermissionsCard()
     }
 
+    // v3.8.1: настоящий полный экран — прячем статус-бар и панель навигации.
+    // Свайп от края экрана показывает полосы временно (transient).
+    private fun hideSystemBars() {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                window.setDecorFitsSystemWindows(false)
+                window.insetsController?.apply {
+                    hide(android.view.WindowInsets.Type.statusBars() or android.view.WindowInsets.Type.navigationBars())
+                    systemBarsBehavior = android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                }
+            } else {
+                window.decorView.systemUiVisibility = (
+                    android.view.View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                        or android.view.View.SYSTEM_UI_FLAG_FULLSCREEN
+                        or android.view.View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                        or android.view.View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                        or android.view.View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                        or android.view.View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION)
+            }
+            window.statusBarColor = android.graphics.Color.TRANSPARENT
+        } catch (_: Exception) {}
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) hideSystemBars()
+    }
+
     override fun onResume() {
         super.onResume()
         refreshPermissionsCard()
+        hideSystemBars()
+        // v3.8.1: если кнопке «ИИ» только что выдали «поверх окон» — поднимаем сервис
+        if (OverlayService.instance == null &&
+            (prefs().getString("ai_bubble_enabled", "0") ?: "0") == "1" && canDrawOverlays()
+        ) {
+            try { OverlayService.startBubble(this, true) } catch (_: Exception) {}
+        }
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -570,10 +610,10 @@ import android.widget.TextView
 import android.widget.Toast
 
 /**
- * v3.8: сервис больше не рисует интерфейс приложения — только опциональную
- * круглую кнопку «ИИ» поверх экрана. Само приложение — обычное окно
- * MainActivity (AppCore): полный экран, карточка в «Все приложения»,
- * первый запуск сразу на «Главную».
+ * v3.8.1: сервис — только опциональная круглая кнопка «ИИ» поверх экрана.
+ * По умолчанию выключена: унаследованное от v3.7.1 включение сбрасывается
+ * один раз (v38_bubble_reset). Сервис живёт только пока кнопка включена
+ * (START_NOT_STICKY, без автоперезапуска после убийства процесса).
  */
 class OverlayService : Service() {
 
@@ -604,6 +644,12 @@ class OverlayService : Service() {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        // v3.8.1: разовый сброс унаследованного от v3.7.1 включенного пузыря
+        if (!prefs().getBoolean("v38_bubble_reset", false)) {
+            prefs().edit().putBoolean("v38_bubble_reset", true).putString("ai_bubble_enabled", "0").apply()
+        }
+        // «скрыта до перезапуска» — снимаем скрытие при новом запуске сервиса
+        prefs().edit().putBoolean("ai_bubble_hidden", false).apply()
         startFgNotification()
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
         buildBubble()
@@ -614,8 +660,11 @@ class OverlayService : Service() {
         if (intent?.hasExtra("SHOW_BUBBLE") == true) {
             prefs().edit().putString("ai_bubble_enabled", if (intent.getBooleanExtra("SHOW_BUBBLE", false)) "1" else "0").apply()
         }
-        mainHandler.post { updateBubbleVisibility() }
-        return START_STICKY
+        updateBubbleVisibility()
+        // v3.8.1: сервис кнопки не должен сам возрождаться после убийства
+        // процесса — раньше START_STICKY возвращал кнопку без запуска приложения
+        if (!bubbleEnabled() || !canDraw()) stopSelf()
+        return START_NOT_STICKY
     }
 
     private fun buildBubble() {
